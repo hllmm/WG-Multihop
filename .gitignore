@@ -1,0 +1,17 @@
+# Local WireGuard configs can contain private keys.
+*.conf
+*.conf.bak-*
+
+# Runtime/imported configs and local UI state.
+runtime/
+imported/
+multihop-settings.json
+
+# Keep sanitized examples publishable.
+!examples/
+!examples/*.example.conf
+
+# Common local noise.
+*.log
+*.tmp
+__pycache__/
