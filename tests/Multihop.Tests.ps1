@@ -192,6 +192,25 @@ try {
         -ScriptBlock { Unprotect-MultihopConfig -EncryptedPath $corruptPath -DestinationPath (Join-Path $tempRoot "out2.conf") } `
         -ExpectedSubstring "Failed to decrypt config" `
         -Message "Unprotect-MultihopConfig throws friendly error on corrupt data"
+
+    # Guvenli import/runtime fonksiyonlari veri kokunu test gecici klasorune yonlendirerek
+    # repo kokune yazma yapmadan test edilir. Multihop.ps1 dot-source edildigi icin
+    # $script: kapsami bu test dosyasinin script kapsamiyla paylasilir; fonksiyonlar
+    # degiskeni once caller (script) kapsaminda bulur.
+    $script:MultihopDataRoot = $tempRoot
+
+    $importSource = Join-Path $tempRoot "import-test.conf"
+    $importContent = "[Interface]`r`nPrivateKey = importtest`r`n"
+    Set-Content -LiteralPath $importSource -Value $importContent -Encoding ASCII -NoNewline
+
+    $importedEncrypted = Import-MultihopConfigSecure -Kind "Main" -SourcePath $importSource
+    Assert-Equal -Actual ($importedEncrypted -match '\.encrypted$') -Expected $true -Message "Import-MultihopConfigSecure returns encrypted path"
+    Assert-Equal -Actual (Test-Path -LiteralPath $importedEncrypted -PathType Leaf) -Expected $true -Message "Import-MultihopConfigSecure creates encrypted file in imported/"
+    Assert-Equal -Actual (Test-Path -LiteralPath $importSource -PathType Leaf) -Expected $false -Message "Import-MultihopConfigSecure deletes source plain file"
+
+    $runtimePath = Get-MultihopRuntimeConfig -Kind "Main"
+    Assert-Equal -Actual (Test-Path -LiteralPath $runtimePath -PathType Leaf) -Expected $true -Message "Get-MultihopRuntimeConfig creates plain runtime config"
+    Assert-Equal -Actual ((Get-Content -LiteralPath $runtimePath -Raw) -like "*PrivateKey = importtest*") -Expected $true -Message "Runtime config contains decrypted content"
 }
 finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force

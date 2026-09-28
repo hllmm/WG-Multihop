@@ -2,6 +2,10 @@
 
 Add-Type -AssemblyName System.Security
 
+# Veri kok dizini: uretimde scriptin bulundugu klasor. Testler bu degiskeni
+# gecici klasore yonlendirerek repo kokune yazma yapilmasini engeller.
+$script:MultihopDataRoot = $PSScriptRoot
+
 # Config dosyasini DPAPI CurrentUser kapsamiyla sifreler ve kaynak dosyayi siler.
 function Protect-MultihopConfig {
     param(
@@ -89,4 +93,69 @@ function Unprotect-MultihopConfig {
 function Test-MultihopConfigEncrypted {
     param([string]$Path)
     return $Path -match '\.encrypted$' -and (Test-Path -LiteralPath $Path -PathType Leaf)
+}
+
+# Verilen config dosyasini imported/ altina guvenli sekilde alir. Duze metin
+# kaynak sifrelenip kaynak silinir; zaten sifreli kaynak oldugu gibi kopyalanir.
+function Import-MultihopConfigSecure {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet("Main", "Exit")]
+        [string]$Kind,
+
+        [Parameter(Mandatory = $true)]
+        [string]$SourcePath
+    )
+
+    $importedDir = Join-Path $script:MultihopDataRoot "imported"
+    $destPath = Join-Path $importedDir "$Kind.conf"
+
+    if (-not (Test-Path -LiteralPath $importedDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $importedDir -Force | Out-Null
+    }
+
+    if (Test-MultihopConfigEncrypted -Path $SourcePath) {
+        $destEncrypted = "$destPath.encrypted"
+        Copy-Item -LiteralPath $SourcePath -Destination $destEncrypted -Force
+        return $destEncrypted
+    }
+
+    $encryptedPath = Protect-MultihopConfig -SourcePath $SourcePath -DestinationPath $destPath
+    return $encryptedPath
+}
+
+# Sifreli import edilmis config'i cozup runtime/ altina duze metin olarak yazar
+# ve runtime dosya yolunu dondurur.
+function Get-MultihopRuntimeConfig {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet("Main", "Exit")]
+        [string]$Kind
+    )
+
+    $importedDir = Join-Path $script:MultihopDataRoot "imported"
+    $runtimeDir = Join-Path $script:MultihopDataRoot "runtime"
+    $encryptedPath = Join-Path $importedDir "$Kind.conf.encrypted"
+    $runtimePath = Join-Path $runtimeDir "$Kind.conf"
+
+    if (-not (Test-Path -LiteralPath $encryptedPath -PathType Leaf)) {
+        throw "$Kind config not imported. Please import config first."
+    }
+
+    Unprotect-MultihopConfig -EncryptedPath $encryptedPath -DestinationPath $runtimePath | Out-Null
+    return $runtimePath
+}
+
+# runtime/ altindaki duze metin config dosyalarini temizler.
+function Remove-MultihopRuntimeConfigs {
+    $runtimeDir = Join-Path $script:MultihopDataRoot "runtime"
+    $runtimeMain = Join-Path $runtimeDir "Main.conf"
+    $runtimeExit = Join-Path $runtimeDir "Exit.conf"
+
+    if (Test-Path -LiteralPath $runtimeMain -PathType Leaf) {
+        Remove-Item -LiteralPath $runtimeMain -Force
+    }
+    if (Test-Path -LiteralPath $runtimeExit -PathType Leaf) {
+        Remove-Item -LiteralPath $runtimeExit -Force
+    }
 }
