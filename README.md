@@ -4,10 +4,12 @@ Single-file PowerShell tray application for WireGuard multihop on Windows.
 
 ## Usage
 
-Run `Multihop.ps1` with PowerShell. The script will:
+Run `Multihop-UI.cmd` (double-click) or `Multihop.ps1` with PowerShell. The script will:
 1. Request Administrator rights (UAC prompt)
 2. Minimize to system tray
 3. Right-click tray icon for all operations
+
+`Multihop-UI.cmd` hides the console window. Running `Multihop.ps1` directly leaves a PowerShell window open while the app runs.
 
 Import your own configs from the tray menu: right-click tray icon, then
 "Import Main Config..." and "Import Exit Config...". Real WireGuard config
