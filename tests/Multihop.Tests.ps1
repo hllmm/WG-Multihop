@@ -1,0 +1,204 @@
+﻿$ErrorActionPreference = "Stop"
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$multihopPath = Join-Path $repoRoot "Multihop.ps1"
+. $multihopPath
+
+$script:Failures = 0
+
+function Assert-Equal {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        $Actual,
+
+        [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        $Expected,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    if ($Actual -ne $Expected) {
+        $script:Failures++
+        Write-Host "FAIL: $Message" -ForegroundColor Red
+        Write-Host "  Expected: $Expected" -ForegroundColor Red
+        Write-Host "  Actual:   $Actual" -ForegroundColor Red
+    }
+    else {
+        Write-Host "PASS: $Message" -ForegroundColor Green
+    }
+}
+
+function Assert-Contains {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Actual,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedSubstring,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    if (-not $Actual.Contains($ExpectedSubstring)) {
+        $script:Failures++
+        Write-Host "FAIL: $Message" -ForegroundColor Red
+        Write-Host "  Missing: $ExpectedSubstring" -ForegroundColor Red
+        Write-Host "  Actual:  $Actual" -ForegroundColor Red
+    }
+    else {
+        Write-Host "PASS: $Message" -ForegroundColor Green
+    }
+}
+
+function Assert-NotContains {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Actual,
+
+        [Parameter(Mandatory = $true)]
+        [string]$UnexpectedSubstring,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    if ($Actual.Contains($UnexpectedSubstring)) {
+        $script:Failures++
+        Write-Host "FAIL: $Message" -ForegroundColor Red
+        Write-Host "  Unexpected: $UnexpectedSubstring" -ForegroundColor Red
+        Write-Host "  Actual:     $Actual" -ForegroundColor Red
+    }
+    else {
+        Write-Host "PASS: $Message" -ForegroundColor Green
+    }
+}
+
+function Assert-GreaterThan {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$Actual,
+
+        [Parameter(Mandatory = $true)]
+        [int]$Threshold,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    if ($Actual -le $Threshold) {
+        $script:Failures++
+        Write-Host "FAIL: $Message" -ForegroundColor Red
+        Write-Host "  Expected greater than: $Threshold" -ForegroundColor Red
+        Write-Host "  Actual:                $Actual" -ForegroundColor Red
+    }
+    else {
+        Write-Host "PASS: $Message" -ForegroundColor Green
+    }
+}
+
+function Assert-Throws {
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$ScriptBlock,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedSubstring,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    try {
+        & $ScriptBlock
+        $script:Failures++
+        Write-Host "FAIL: $Message" -ForegroundColor Red
+        Write-Host "  Expected exception containing: $ExpectedSubstring" -ForegroundColor Red
+        Write-Host "  Actual: no exception" -ForegroundColor Red
+    }
+    catch {
+        $actualMessage = $_.Exception.Message
+
+        if ($actualMessage -notlike "*$ExpectedSubstring*") {
+            $script:Failures++
+            Write-Host "FAIL: $Message" -ForegroundColor Red
+            Write-Host "  Expected exception containing: $ExpectedSubstring" -ForegroundColor Red
+            Write-Host "  Actual: $actualMessage" -ForegroundColor Red
+        }
+        else {
+            Write-Host "PASS: $Message" -ForegroundColor Green
+        }
+    }
+}
+
+function Assert-DoesNotThrow {
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$ScriptBlock,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    try {
+        & $ScriptBlock
+        Write-Host "PASS: $Message" -ForegroundColor Green
+        return $true
+    }
+    catch {
+        $script:Failures++
+        Write-Host "FAIL: $Message" -ForegroundColor Red
+        Write-Host "  Unexpected exception: $($_.Exception.Message)" -ForegroundColor Red
+        return $false
+    }
+}
+
+$tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("multihop-tests-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $tempRoot | Out-Null
+
+try {
+    $testConfig = Join-Path $tempRoot "test.conf"
+    $testContent = "[Interface]`r`nPrivateKey = test123`r`n"
+    Set-Content -LiteralPath $testConfig -Value $testContent -Encoding ASCII -NoNewline
+
+    $encryptedPath = Protect-MultihopConfig -SourcePath $testConfig -DestinationPath $testConfig
+    Assert-Equal -Actual (Test-Path -LiteralPath "$testConfig.encrypted" -PathType Leaf) -Expected $true -Message "Protect-MultihopConfig creates .encrypted file"
+    Assert-Equal -Actual (Test-Path -LiteralPath $testConfig -PathType Leaf) -Expected $false -Message "Protect-MultihopConfig deletes source plain file"
+
+    $decryptedPath = Join-Path $tempRoot "decrypted.conf"
+    Unprotect-MultihopConfig -EncryptedPath "$testConfig.encrypted" -DestinationPath $decryptedPath | Out-Null
+    Assert-Equal -Actual (Get-Content -LiteralPath $decryptedPath -Raw) -Expected $testContent -Message "Unprotect-MultihopConfig restores original content"
+
+    Assert-Equal -Actual $encryptedPath -Expected "$testConfig.encrypted" -Message "Protect-MultihopConfig returns the .encrypted path"
+    Assert-Equal -Actual (Test-MultihopConfigEncrypted -Path "$testConfig.encrypted") -Expected $true -Message "Test-MultihopConfigEncrypted detects encrypted file"
+    Assert-Equal -Actual (Test-MultihopConfigEncrypted -Path $decryptedPath) -Expected $false -Message "Test-MultihopConfigEncrypted rejects non-encrypted path"
+
+    Assert-Throws `
+        -ScriptBlock { Protect-MultihopConfig -SourcePath (Join-Path $tempRoot "missing.conf") -DestinationPath (Join-Path $tempRoot "out.conf") } `
+        -ExpectedSubstring "Source config not found" `
+        -Message "Protect-MultihopConfig throws when source is missing"
+
+    Assert-Throws `
+        -ScriptBlock { Unprotect-MultihopConfig -EncryptedPath (Join-Path $tempRoot "missing.encrypted") -DestinationPath (Join-Path $tempRoot "out.conf") } `
+        -ExpectedSubstring "Encrypted config not found" `
+        -Message "Unprotect-MultihopConfig throws when encrypted file is missing"
+
+    $corruptPath = Join-Path $tempRoot "corrupt.conf.encrypted"
+    [System.IO.File]::WriteAllBytes($corruptPath, [byte[]](1, 2, 3, 4, 5))
+    Assert-Throws `
+        -ScriptBlock { Unprotect-MultihopConfig -EncryptedPath $corruptPath -DestinationPath (Join-Path $tempRoot "out2.conf") } `
+        -ExpectedSubstring "Failed to decrypt config" `
+        -Message "Unprotect-MultihopConfig throws friendly error on corrupt data"
+}
+finally {
+    Remove-Item -LiteralPath $tempRoot -Recurse -Force
+}
+
+if ($script:Failures -gt 0) {
+    exit 1
+}
+
+Write-Host "All Multihop tests passed." -ForegroundColor Green
