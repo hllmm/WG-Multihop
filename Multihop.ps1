@@ -1998,10 +1998,10 @@ function Copy-MultihopImportedConfigsToStaging {
     }
 }
 
-# Tam multihop baglanti akisini kurar. Akis Start-Multihop-UI.ps1 icindeki
-# Start-MultihopFromUi'dan uyarlanmistir; farki sifreli import config'lerinin
-# once runtime\staging altina cozulmesi ve UI yerine log/balon bildirimi
-# kullanilmasidir.
+# Tam multihop baglanti akisini kurar: sifreli import config'leri once
+# runtime\staging altina cozulur, tuneller sirayla kurulur, kill switch ve
+# DNS sizinti korumasi etkinlestirilir; ilerleme log ve balon bildirimi ile
+# kullaniciya yansitilir.
 #
 # Guvenlik notu: duz metin runtime config'leri baglanti aktifken SILINMEZ.
 # WireGuard tunel servisleri config dosyasini servis kurulumunda okur ancak
@@ -2265,7 +2265,7 @@ function Start-MultihopConnection {
 
 # Exit ve Main tunellerini kaldirir, kill switch / DNS sizinti engeli /
 # IPv6 engeli / bypass route'u geri alir ve duz metin runtime config'lerini
-# temizler. Akis Stop-MultihopFromUi'dan uyarlanmistir.
+# temizler.
 function Stop-MultihopConnection {
     param([bool]$RequireConfirmation = $true)
 

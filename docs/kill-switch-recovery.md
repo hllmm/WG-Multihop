@@ -8,7 +8,7 @@ Recommended recovery from an Administrator PowerShell:
 
 ```powershell
 Set-Location "C:\Path\To\WG-Multihop"
-. .\Multihop.Core.ps1
+. .\Multihop.ps1
 Disable-MultihopKillSwitch -StatePath ".\runtime\kill-switch-state.json"
 ```
 
