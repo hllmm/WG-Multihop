@@ -1618,7 +1618,8 @@ function Get-MultihopRuntimeConfig {
     return $runtimePath
 }
 
-# runtime/ altindaki duze metin config dosyalarini temizler.
+# runtime/ altindaki tum duz metin config dosyalarini (Main/Exit, DNS asamasi
+# kopyasi ve staging dizini) temizler.
 function Remove-MultihopRuntimeConfigs {
     $runtimeDir = Join-Path $script:MultihopDataRoot "runtime"
 
@@ -1627,6 +1628,16 @@ function Remove-MultihopRuntimeConfigs {
         if (Test-Path -LiteralPath $runtimePath -PathType Leaf) {
             Remove-Item -LiteralPath $runtimePath -Force -ErrorAction Stop
         }
+    }
+
+    $dnsConfigPath = Join-Path $runtimeDir "Main.dns.conf"
+    if (Test-Path -LiteralPath $dnsConfigPath -PathType Leaf) {
+        Remove-Item -LiteralPath $dnsConfigPath -Force -ErrorAction Stop
+    }
+
+    $stagingDir = Join-Path $runtimeDir "staging"
+    if (Test-Path -LiteralPath $stagingDir -PathType Container) {
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction Stop | Out-Null
     }
 }
 
@@ -1840,5 +1851,531 @@ function Show-MultihopImportDialog {
     }
     finally {
         $dlg.Dispose()
+    }
+}
+
+# ===== Tray: Loglama, Bildirim ve Baglanti Fonksiyonlari =====
+
+# Log dosyasi yolu cagri aninda cozulur; boylece testler $script:MultihopDataRoot'u
+# gecici klasore yonlendirerek log yazimini repo kokunden uzak tutar.
+function Add-MultihopLog {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    $logFile = Join-Path $script:MultihopDataRoot "multihop.log"
+    $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    "$timestamp $Message" | Out-File -FilePath $logFile -Append -Encoding UTF8
+}
+
+# Tray icon uzerinden balon bildirimi gosterir; icon henuz kurulmamissa sessizce gecer.
+function Show-MultihopNotification {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Title,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message,
+
+        [ValidateSet("None", "Info", "Warning", "Error")]
+        [string]$Icon = "Info"
+    )
+
+    if ($script:notifyIcon) {
+        try {
+            $script:notifyIcon.ShowBalloonTip(3000, $Title, $Message, [System.Windows.Forms.ToolTipIcon]::$Icon)
+        }
+        catch {
+            try { Add-MultihopLog "Bildirim gosterilemedi: $($_.Exception.Message)" } catch { }
+        }
+    }
+}
+
+# Baglanti baslamadan once kosullari dogrular. Sifreli import config'leri
+# dogrudan okunamadigi icin AllowedIPs kontrolu cozulmus staging kopyasi
+# uzerinden yapilir.
+function Assert-MultihopConnectionPreconditions {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$StagingMainConfigPath
+    )
+
+    if (-not (Test-MultihopAdministrator)) {
+        throw "Bu islem icin PowerShell Administrator olarak calismalidir."
+    }
+
+    if (-not (Test-Path -LiteralPath $script:settings["ImportedMainConfigPath"] -PathType Leaf)) {
+        throw "Main config henuz ice aktarilmadi."
+    }
+
+    if (-not (Test-Path -LiteralPath $script:settings["ImportedExitConfigPath"] -PathType Leaf)) {
+        throw "Exit config henuz ice aktarilmadi."
+    }
+
+    if (-not (Test-MultihopAllowedIPsLine -ConfigPath $StagingMainConfigPath)) {
+        throw "Main.conf icinde aktif AllowedIPs satiri yok. Bu satir guncel cikis IP'si icin gerekli."
+    }
+
+    if ((Test-WireGuardTunnelInstalled -ConfigPath $script:settings["RuntimeMainConfigPath"]) -or (Test-WireGuardTunnelInstalled -ConfigPath $script:settings["RuntimeExitConfigPath"])) {
+        throw "Main veya Exit WireGuard servisi zaten kurulu gorunuyor. Once baglantiyi durdurun."
+    }
+}
+
+# Baglanti sonrasi rota, ping, DNS ve public IP kontrollerini loglar.
+function Test-MultihopConnectivity {
+    try {
+        $mainEndpoint = Get-MultihopWireGuardEndpoint -ConfigPath $script:settings["RuntimeMainConfigPath"]
+        $mainEndpointIPv4 = Resolve-MultihopIPv4Address -HostName $mainEndpoint.Host
+        $mainRoute = Find-NetRoute -RemoteIPAddress $mainEndpointIPv4 | Select-Object -First 1
+
+        if ($mainRoute) {
+            Add-MultihopLog "Route testi: Main endpoint $mainEndpointIPv4 -> $($mainRoute.InterfaceAlias)"
+        }
+    }
+    catch {
+        Add-MultihopLog "Main endpoint route testi atlandi: $($_.Exception.Message)"
+    }
+
+    try {
+        $exitEndpoint = Get-MultihopWireGuardEndpoint -ConfigPath $script:settings["RuntimeExitConfigPath"]
+        $exitRoute = Find-NetRoute -RemoteIPAddress $exitEndpoint.Host | Select-Object -First 1
+
+        if ($exitRoute) {
+            Add-MultihopLog "Route testi: Exit endpoint $($exitEndpoint.Host) -> $($exitRoute.InterfaceAlias)"
+        }
+    }
+    catch {
+        Add-MultihopLog "Exit endpoint route testi atlandi: $($_.Exception.Message)"
+    }
+
+    Add-MultihopLog "Baglanti testi: IPv4 ping deneniyor..."
+    $pingOk = Test-Connection -ComputerName "1.1.1.1" -Count 1 -Quiet -ErrorAction SilentlyContinue
+
+    if ($pingOk) {
+        Add-MultihopLog "IPv4 ping basarili: 1.1.1.1"
+    }
+    else {
+        Add-MultihopLog "IPv4 ping basarisiz: 1.1.1.1"
+    }
+
+    try {
+        $dnsIPv4 = Resolve-MultihopIPv4Address -HostName "example.com"
+        Add-MultihopLog "DNS testi basarili: example.com -> $dnsIPv4"
+    }
+    catch {
+        Add-MultihopLog "DNS testi basarisiz: $($_.Exception.Message)"
+    }
+
+    try {
+        $publicIPv4 = Invoke-RestMethod -Uri "https://api.ipify.org?format=text" -TimeoutSec 8
+        Add-MultihopLog "Gorunen public IPv4: $publicIPv4"
+    }
+    catch {
+        Add-MultihopLog "Public IP testi basarisiz: $($_.Exception.Message)"
+    }
+}
+
+# Sifreli import config'lerini cozup staging dizinine yazar. Staging dizini
+# runtime\ altinda oldugu icin Remove-MultihopRuntimeConfigs tarafindan
+# tamamen temizlenir.
+function Copy-MultihopImportedConfigsToStaging {
+    $stagingDir = Join-Path (Join-Path $script:MultihopDataRoot "runtime") "staging"
+
+    if (-not (Test-Path -LiteralPath $stagingDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+    }
+
+    $stagingMainPath = Join-Path $stagingDir "Main.conf"
+    $stagingExitPath = Join-Path $stagingDir "Exit.conf"
+
+    Unprotect-MultihopConfig -EncryptedPath $script:settings["ImportedMainConfigPath"] -DestinationPath $stagingMainPath | Out-Null
+    Unprotect-MultihopConfig -EncryptedPath $script:settings["ImportedExitConfigPath"] -DestinationPath $stagingExitPath | Out-Null
+
+    return [pscustomobject]@{
+        MainConfigPath = $stagingMainPath
+        ExitConfigPath = $stagingExitPath
+    }
+}
+
+# Tam multihop baglanti akisini kurar. Akis Start-Multihop-UI.ps1 icindeki
+# Start-MultihopFromUi'dan uyarlanmistir; farki sifreli import config'lerinin
+# once runtime\staging altina cozulmesi ve UI yerine log/balon bildirimi
+# kullanilmasidir.
+#
+# Guvenlik notu: duz metin runtime config'leri baglanti aktifken SILINMEZ.
+# WireGuard tunel servisleri config dosyasini servis kurulumunda okur ancak
+# temiz kaldirma ve servis yeniden baslatma senaryolari icin dosyalarin yerinde
+# kalmasi gerekir. Tum duz metin kopyalar ancak Stop-MultihopConnection ile
+# (tuneller kaldirildiktan sonra) temizlenir.
+function Start-MultihopConnection {
+    $mainStarted = $false
+    $exitStarted = $false
+    $dnsMainStarted = $false
+    $ipv6BlockEnabled = $false
+    $killSwitchEnabled = $false
+    $killSwitchAttempted = $false
+    $dnsLeakProtectionEnabled = $false
+    $dnsLeakProtectionAttempted = $false
+    $mainEndpointRouteEnabled = $false
+    $connectionComplete = $false
+    $runtimeConfigs = $null
+
+    $runtimeDir = Join-Path $script:MultihopDataRoot "runtime"
+    $mainEndpointRouteStatePath = Join-Path $runtimeDir "main-endpoint-route.json"
+    $killSwitchStatePath = Join-Path $runtimeDir "kill-switch-state.json"
+    $dnsLeakProtectionStatePath = Join-Path $runtimeDir "dns-leak-protection-state.json"
+    $dnsMainConfigPath = Join-Path $runtimeDir "Main.dns.conf"
+
+    try {
+        Add-MultihopLog "Multihop baglantisi baslatiliyor..."
+
+        # Sifreli import config'leri staging altina cozulur; sonraki tum
+        # islemler (endpoint okuma, runtime config uretimi) duz metin staging
+        # kopyalari uzerinden yapilir. Kaynak ve hedef yollar farkli oldugu
+        # icin Copy-MultihopConfig'in kendi uzerine kopyalama hatasi onlenir.
+        try {
+            $stagingConfigs = Copy-MultihopImportedConfigsToStaging
+        }
+        catch {
+            throw "Config dosyalari cozulemedi: $($_.Exception.Message)"
+        }
+
+        Assert-MultihopConnectionPreconditions -StagingMainConfigPath $stagingConfigs.MainConfigPath
+
+        $confirmation = [System.Windows.Forms.MessageBox]::Show(
+            "Bu islem once IPv6 sizinti engelini acacak, Main tuneli uzerinden DNS cozumlemesi yapacak, Main + Exit tunellerini baslatacak ve kill switch'i en sonda etkinlestirecek. Devam edilsin mi?",
+            "Multihop Baslat",
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question
+        )
+
+        if ($confirmation -ne [System.Windows.Forms.DialogResult]::Yes) {
+            Add-MultihopLog "Baglanti kullanici tarafindan iptal edildi."
+            Remove-MultihopRuntimeConfigs
+            return
+        }
+
+        $mainEndpoint = Get-MultihopWireGuardEndpoint -ConfigPath $stagingConfigs.MainConfigPath
+        Add-MultihopLog "Main endpoint host: $($mainEndpoint.Host):$($mainEndpoint.Port)"
+        $mainEndpointIPv4 = Resolve-MultihopIPv4Address -HostName $mainEndpoint.Host
+        Add-MultihopLog "Main endpoint IPv4: $mainEndpointIPv4"
+        Add-MultihopLog (Enable-MultihopMainEndpointBypassRoute -EndpointIPv4Address $mainEndpointIPv4 -StatePath $mainEndpointRouteStatePath)
+        $mainEndpointRouteEnabled = $true
+
+        Add-MultihopLog "IPv6 sizinti engelleme kurali etkinlestiriliyor..."
+        Add-MultihopLog (Enable-MultihopIPv6LeakBlock)
+        $ipv6BlockEnabled = $true
+
+        Add-MultihopLog "DNS cozumlemesi icin Main tuneli IPv4 full-tunnel olarak hazirlaniyor..."
+        New-MultihopDnsRuntimeMainConfig `
+            -ImportedMainConfigPath $stagingConfigs.MainConfigPath `
+            -RuntimeMainConfigPath $dnsMainConfigPath `
+            -MainEndpointIPv4Address $mainEndpointIPv4
+
+        Add-MultihopLog "DNS cozumlemesi icin Main tuneli baslatiliyor..."
+        Install-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $dnsMainConfigPath
+        $dnsMainStarted = $true
+
+        Add-MultihopLog "$($script:settings["WaitSeconds"]) saniye bekleniyor..."
+        Start-Sleep -Seconds ([int]$script:settings["WaitSeconds"])
+
+        try {
+            Clear-DnsClientCache
+            Add-MultihopLog "Windows DNS onbellegi temizlendi."
+        }
+        catch {
+            Add-MultihopLog "DNS onbellegi temizlenemedi, cozumlemeye devam ediliyor: $($_.Exception.Message)"
+        }
+
+        $exitEndpoint = Get-MultihopWireGuardEndpoint -ConfigPath $stagingConfigs.ExitConfigPath
+        $script:settings["ExitHost"] = $exitEndpoint.Host
+        try {
+            Save-MultihopSettings
+        }
+        catch {
+            Add-MultihopLog "Ayarlar kaydedilemedi: $($_.Exception.Message)"
+        }
+
+        Add-MultihopLog "Exit.conf endpoint host: $($exitEndpoint.Host):$($exitEndpoint.Port)"
+        Add-MultihopLog "$($exitEndpoint.Host) icin guncel IPv4 Main tuneli uzerinden cozumleniyor..."
+        $exitIPv4 = Resolve-MultihopIPv4Address -HostName $exitEndpoint.Host
+        Add-MultihopLog "Bulunan IPv4: $exitIPv4"
+
+        Add-MultihopLog "DNS asamasi tamamlandi; Main tuneli final rota icin kapatiliyor..."
+        Add-MultihopLog (Uninstall-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $dnsMainConfigPath)
+        $dnsMainStarted = $false
+
+        Add-MultihopLog "Final runtime config dosyalari hazirlaniyor..."
+        $runtimeConfigs = New-MultihopRuntimeConfigs `
+            -ImportedMainConfigPath $stagingConfigs.MainConfigPath `
+            -ImportedExitConfigPath $stagingConfigs.ExitConfigPath `
+            -RuntimeMainConfigPath $script:settings["RuntimeMainConfigPath"] `
+            -RuntimeExitConfigPath $script:settings["RuntimeExitConfigPath"] `
+            -ExitIPv4Address $exitIPv4 `
+            -MainEndpointIPv4Address $mainEndpointIPv4 `
+            -ExitMtu ([int]$script:settings["ExitMtu"])
+
+        Add-MultihopLog "Import edilen Main.conf degismedi; AllowedIPs sadece runtime Main.conf icinde guncellendi."
+        Add-MultihopLog "Runtime Main.conf endpoint'i hostname yerine $mainEndpointIPv4 olarak yazildi."
+        Add-MultihopLog "Runtime Exit.conf endpoint'i hostname yerine $exitIPv4 olarak yazildi."
+        Add-MultihopLog "Runtime Exit.conf MTU degeri: $($script:settings["ExitMtu"])"
+
+        Add-MultihopLog "Main tuneli baslatiliyor..."
+        Install-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $runtimeConfigs.MainConfigPath
+        $mainStarted = $true
+        Add-MultihopLog (Clear-MultihopTunnelDnsServers -InterfaceAlias (Get-WireGuardTunnelName -ConfigPath $runtimeConfigs.MainConfigPath))
+
+        Add-MultihopLog "$($script:settings["WaitSeconds"]) saniye bekleniyor..."
+        Start-Sleep -Seconds ([int]$script:settings["WaitSeconds"])
+
+        Add-MultihopLog "Exit endpoint rotasi Main tuneli uzerinden dogrulaniyor..."
+        Add-MultihopLog (Assert-MultihopExitEndpointRoutesThroughMain `
+            -ExitIPv4Address $exitIPv4 `
+            -MainConfigPath $runtimeConfigs.MainConfigPath)
+
+        Add-MultihopLog "Exit tuneli baslatiliyor..."
+        Install-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $runtimeConfigs.ExitConfigPath
+        $exitStarted = $true
+        Add-MultihopLog (Assert-MultihopDnsServersRouteThroughTunnel -ConfigPath $runtimeConfigs.ExitConfigPath)
+
+        Add-MultihopLog "DNS sizinti engeli etkinlestiriliyor..."
+        $dnsLeakProtectionAttempted = $true
+        $exitDnsServers = @(Get-MultihopInterfaceDnsServers -ConfigPath $runtimeConfigs.ExitConfigPath |
+            Where-Object { Test-MultihopIPv4Address -IPAddress $_ })
+        Add-MultihopLog (Enable-MultihopDnsLeakProtection `
+            -StatePath $dnsLeakProtectionStatePath `
+            -ExitInterfaceAlias (Get-WireGuardTunnelName -ConfigPath $runtimeConfigs.ExitConfigPath) `
+            -DnsServers $exitDnsServers `
+            -ExcludedInterfaceAliases @((Get-WireGuardTunnelName -ConfigPath $runtimeConfigs.MainConfigPath)))
+        $dnsLeakProtectionEnabled = $true
+
+        try {
+            Clear-DnsClientCache
+            Add-MultihopLog "Final DNS onbellegi temizlendi."
+        }
+        catch {
+            Add-MultihopLog "Final DNS onbellegi temizlenemedi: $($_.Exception.Message)"
+        }
+
+        Add-MultihopLog "Kill switch etkinlestiriliyor (tunel disi trafik engelleniyor)..."
+        $killSwitchAttempted = $true
+        Add-MultihopLog (Enable-MultihopKillSwitch -MainEndpointIPv4Address $mainEndpointIPv4 -StatePath $killSwitchStatePath)
+        $killSwitchEnabled = $true
+        $connectionComplete = $true
+
+        Add-MultihopLog "Multihop baglantisi basariyla kuruldu, trafiginiz Cloudflare uzerinden VPNJantit'e yonlendiriliyor!"
+        Test-MultihopConnectivity
+
+        Show-MultihopNotification -Title "Multihop" -Message "Baglanti basariyla kuruldu." -Icon "Info"
+    }
+    catch {
+        $errorMessage = $_.Exception.Message
+        Add-MultihopLog "Baglanti hatasi: $errorMessage"
+
+        if ($exitStarted -and $null -ne $runtimeConfigs) {
+            try {
+                Add-MultihopLog "Hata sonrasi Exit tuneli kapatiliyor..."
+                Add-MultihopLog (Uninstall-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $runtimeConfigs.ExitConfigPath)
+            }
+            catch {
+                Add-MultihopLog "Exit tuneli otomatik kapatilamadi: $($_.Exception.Message)"
+            }
+        }
+
+        if ($mainStarted -and $null -ne $runtimeConfigs) {
+            try {
+                Add-MultihopLog "Hata sonrasi Main tuneli kapatiliyor..."
+                Add-MultihopLog (Uninstall-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $runtimeConfigs.MainConfigPath)
+            }
+            catch {
+                Add-MultihopLog "Main tuneli otomatik kapatilamadi: $($_.Exception.Message)"
+            }
+        }
+
+        if ($dnsMainStarted) {
+            try {
+                Add-MultihopLog "Hata sonrasi DNS asamasi Main tuneli kapatiliyor..."
+                Add-MultihopLog (Uninstall-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $dnsMainConfigPath)
+            }
+            catch {
+                Add-MultihopLog "DNS asamasi Main tuneli otomatik kapatilamadi: $($_.Exception.Message)"
+            }
+        }
+
+        if (($dnsLeakProtectionEnabled -or $dnsLeakProtectionAttempted) -and -not $connectionComplete) {
+            try {
+                Add-MultihopLog "Baglanti tamamlanmadigi icin DNS sizinti engeli kaldiriliyor..."
+                Add-MultihopLog (Disable-MultihopDnsLeakProtection -StatePath $dnsLeakProtectionStatePath)
+            }
+            catch {
+                Add-MultihopLog "DNS sizinti engeli otomatik kaldirilamadi: $($_.Exception.Message)"
+            }
+        }
+
+        if (($killSwitchEnabled -or $killSwitchAttempted) -and -not $connectionComplete) {
+            try {
+                Add-MultihopLog "Baglanti tamamlanmadigi icin kill switch devre disi birakiliyor..."
+                Add-MultihopLog (Disable-MultihopKillSwitch -StatePath $killSwitchStatePath)
+            }
+            catch {
+                $killSwitchRecovery = "Kill switch otomatik kaldirilamadi: $($_.Exception.Message). Yonetici PowerShell'de kurtarma icin: . `".\Multihop.ps1`"; Disable-MultihopKillSwitch -StatePath `"$killSwitchStatePath`""
+                Add-MultihopLog $killSwitchRecovery
+                $errorMessage = "$errorMessage`r`n`r`n$killSwitchRecovery"
+            }
+        }
+
+        if ($ipv6BlockEnabled -and -not $connectionComplete) {
+            try {
+                Add-MultihopLog "Baglanti tamamlanmadigi icin IPv6 sizinti engeli kaldiriliyor..."
+                Add-MultihopLog (Disable-MultihopIPv6LeakBlock)
+            }
+            catch {
+                Add-MultihopLog "IPv6 sizinti engeli otomatik kaldirilamadi: $($_.Exception.Message)"
+            }
+        }
+
+        if ($mainEndpointRouteEnabled -and -not $connectionComplete) {
+            try {
+                Add-MultihopLog "Baglanti tamamlanmadigi icin Main endpoint bypass route kaldiriliyor..."
+                Add-MultihopLog (Disable-MultihopMainEndpointBypassRoute -StatePath $mainEndpointRouteStatePath)
+            }
+            catch {
+                Add-MultihopLog "Main endpoint bypass route otomatik kaldirilamadi: $($_.Exception.Message)"
+            }
+        }
+
+        # Geri alma sonrasi hicbir duz metin config kalmamalidir.
+        try {
+            Remove-MultihopRuntimeConfigs
+        }
+        catch {
+            Add-MultihopLog "Runtime config temizligi basarisiz: $($_.Exception.Message)"
+        }
+
+        Show-MultihopNotification -Title "Multihop Hata" -Message "Baglanti kurulamadi. Ayrintilar multihop.log dosyasinda." -Icon "Error"
+        [System.Windows.Forms.MessageBox]::Show($errorMessage, "Multihop Hata", "OK", "Error") | Out-Null
+    }
+}
+
+# Exit ve Main tunellerini kaldirir, kill switch / DNS sizinti engeli /
+# IPv6 engeli / bypass route'u geri alir ve duz metin runtime config'lerini
+# temizler. Akis Stop-MultihopFromUi'dan uyarlanmistir.
+function Stop-MultihopConnection {
+    param([bool]$RequireConfirmation = $true)
+
+    $stopErrors = New-Object System.Collections.Generic.List[string]
+
+    $runtimeDir = Join-Path $script:MultihopDataRoot "runtime"
+    $mainEndpointRouteStatePath = Join-Path $runtimeDir "main-endpoint-route.json"
+    $killSwitchStatePath = Join-Path $runtimeDir "kill-switch-state.json"
+    $dnsLeakProtectionStatePath = Join-Path $runtimeDir "dns-leak-protection-state.json"
+
+    try {
+        Add-MultihopLog "Multihop baglantisi durduruluyor..."
+
+        if (-not (Test-MultihopAdministrator)) {
+            throw "Bu islem icin PowerShell Administrator olarak calismalidir."
+        }
+
+        if ($RequireConfirmation) {
+            $confirmation = [System.Windows.Forms.MessageBox]::Show(
+                "Exit ve Main tunel servisleri durdurulacak, kill switch ve IPv6 sizinti engeli kaldirilacak. Devam edilsin mi?",
+                "Multihop Durdur",
+                [System.Windows.Forms.MessageBoxButtons]::YesNo,
+                [System.Windows.Forms.MessageBoxIcon]::Question
+            )
+
+            if ($confirmation -ne [System.Windows.Forms.DialogResult]::Yes) {
+                Add-MultihopLog "Durdurma kullanici tarafindan iptal edildi."
+                return $false
+            }
+        }
+
+        # Cikis tuneli once kapatilir; ardindan ilk sicrama kapatilir.
+        Add-MultihopLog "Exit tuneli durduruluyor..."
+        try {
+            Add-MultihopLog (Uninstall-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $script:settings["RuntimeExitConfigPath"])
+        }
+        catch {
+            $message = "Exit tuneli durdurulamadi: $($_.Exception.Message)"
+            $stopErrors.Add($message)
+            Add-MultihopLog $message
+        }
+
+        Add-MultihopLog "Main tuneli durduruluyor..."
+        try {
+            Add-MultihopLog (Uninstall-MultihopWireGuardTunnel -WireGuardPath $script:settings["WireGuardExe"] -ConfigPath $script:settings["RuntimeMainConfigPath"])
+        }
+        catch {
+            $message = "Main tuneli durdurulamadi: $($_.Exception.Message)"
+            $stopErrors.Add($message)
+            Add-MultihopLog $message
+        }
+
+        Add-MultihopLog "DNS sizinti engeli kaldiriliyor..."
+        try {
+            Add-MultihopLog (Disable-MultihopDnsLeakProtection -StatePath $dnsLeakProtectionStatePath)
+        }
+        catch {
+            $message = "DNS sizinti engeli kaldirilamadi: $($_.Exception.Message)"
+            $stopErrors.Add($message)
+            Add-MultihopLog $message
+        }
+
+        Add-MultihopLog "IPv6 sizinti engelleme kurali kaldiriliyor..."
+        try {
+            Add-MultihopLog (Disable-MultihopIPv6LeakBlock)
+        }
+        catch {
+            $message = "IPv6 sizinti engeli kaldirilamadi: $($_.Exception.Message)"
+            $stopErrors.Add($message)
+            Add-MultihopLog $message
+        }
+
+        Add-MultihopLog "Main endpoint bypass route kaldiriliyor..."
+        try {
+            Add-MultihopLog (Disable-MultihopMainEndpointBypassRoute -StatePath $mainEndpointRouteStatePath)
+        }
+        catch {
+            $message = "Main endpoint bypass route kaldirilamadi: $($_.Exception.Message)"
+            $stopErrors.Add($message)
+            Add-MultihopLog $message
+        }
+
+        Add-MultihopLog "Kill switch devre disi birakiliyor..."
+        try {
+            Add-MultihopLog (Disable-MultihopKillSwitch -StatePath $killSwitchStatePath)
+        }
+        catch {
+            $message = "Kill switch kaldirilamadi: $($_.Exception.Message)"
+            $stopErrors.Add($message)
+            Add-MultihopLog $message
+        }
+
+        if ($stopErrors.Count -gt 0) {
+            throw ($stopErrors -join "`r`n")
+        }
+
+        Show-MultihopNotification -Title "Multihop" -Message "Baglanti kesildi." -Icon "Info"
+        Add-MultihopLog "Baglanti kesildi."
+        return $true
+    }
+    catch {
+        Add-MultihopLog "Durdurma hatasi: $($_.Exception.Message)"
+        Show-MultihopNotification -Title "Multihop Hata" -Message "Durdurma sirasinda hata olustu. Ayrintilar multihop.log dosyasinda." -Icon "Error"
+        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Multihop Hata", "OK", "Error") | Out-Null
+        return $false
+    }
+    finally {
+        # Tum tuneller kaldirildiktan (veya kaldirma denendikten) SONRA
+        # duz metin runtime config'leri temizlenir. Bu siralama gereklidir:
+        # aktif tunel servisleri calisirken config dosyalari silinemez.
+        try {
+            Remove-MultihopRuntimeConfigs
+        }
+        catch {
+            try { Add-MultihopLog "Runtime config temizligi basarisiz: $($_.Exception.Message)" } catch { }
+        }
     }
 }

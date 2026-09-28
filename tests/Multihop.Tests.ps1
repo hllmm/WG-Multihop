@@ -272,6 +272,41 @@ try {
     $script:settings["WaitSeconds"] = 7
     Load-MultihopSettings
     Assert-Equal -Actual $script:settings["WaitSeconds"] -Expected 7 -Message "Load-MultihopSettings is a no-op when settings file is missing"
+
+    # Tray baglanti fonksiyonlari: varlik kontrolleri. Tunel baslatma admin ve
+    # gercek config gerektirdigi icin burada cagrilmaz.
+    foreach ($functionName in @("Start-MultihopConnection", "Stop-MultihopConnection", "Add-MultihopLog", "Show-MultihopNotification", "Test-MultihopConnectivity")) {
+        Assert-Equal -Actual ($null -ne (Get-Command $functionName -ErrorAction SilentlyContinue)) -Expected $true -Message "Function exists: $functionName"
+    }
+
+    # Add-MultihopLog, veri koku altindaki multihop.log dosyasina zaman damgali
+    # satir ekler.
+    $script:MultihopDataRoot = Join-Path $tempRoot "log-root"
+    New-Item -ItemType Directory -Path $script:MultihopDataRoot | Out-Null
+    Add-MultihopLog -Message "test log satiri"
+    $logPath = Join-Path $script:MultihopDataRoot "multihop.log"
+    Assert-Equal -Actual (Test-Path -LiteralPath $logPath -PathType Leaf) -Expected $true -Message "Add-MultihopLog creates log file under MultihopDataRoot"
+    Assert-Contains -Actual (Get-Content -LiteralPath $logPath -Raw) -ExpectedSubstring "test log satiri" -Message "Add-MultihopLog writes the message to the log file"
+
+    # Show-MultihopNotification, tray icon yokken sessizce donmeli (hata atmamali).
+    $script:notifyIcon = $null
+    Assert-DoesNotThrow -ScriptBlock { Show-MultihopNotification -Title "t" -Message "m" } -Message "Show-MultihopNotification is a no-op when tray icon is missing" | Out-Null
+
+    # Remove-MultihopRuntimeConfigs, DNS asamasi config kopyasini ve staging
+    # dizinini de temizlemeli.
+    $script:MultihopDataRoot = Join-Path $tempRoot "cleanup-root"
+    New-Item -ItemType Directory -Path $script:MultihopDataRoot | Out-Null
+    $cleanupRuntimeDir = Join-Path $script:MultihopDataRoot "runtime"
+    $cleanupStagingDir = Join-Path $cleanupRuntimeDir "staging"
+    New-Item -ItemType Directory -Path $cleanupStagingDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $cleanupRuntimeDir "Main.conf") -Value "x"
+    Set-Content -LiteralPath (Join-Path $cleanupRuntimeDir "Exit.conf") -Value "x"
+    Set-Content -LiteralPath (Join-Path $cleanupRuntimeDir "Main.dns.conf") -Value "x"
+    Set-Content -LiteralPath (Join-Path $cleanupStagingDir "Main.conf") -Value "x"
+    Remove-MultihopRuntimeConfigs
+    Assert-Equal -Actual (Test-Path -LiteralPath (Join-Path $cleanupRuntimeDir "Main.conf") -PathType Leaf) -Expected $false -Message "Remove-MultihopRuntimeConfigs deletes runtime Main.conf"
+    Assert-Equal -Actual (Test-Path -LiteralPath (Join-Path $cleanupRuntimeDir "Main.dns.conf") -PathType Leaf) -Expected $false -Message "Remove-MultihopRuntimeConfigs deletes DNS-phase Main.dns.conf"
+    Assert-Equal -Actual (Test-Path -LiteralPath $cleanupStagingDir -PathType Container) -Expected $false -Message "Remove-MultihopRuntimeConfigs deletes staging directory"
 }
 finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force
