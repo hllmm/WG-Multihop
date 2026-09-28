@@ -307,6 +307,21 @@ try {
     Assert-Equal -Actual (Test-Path -LiteralPath (Join-Path $cleanupRuntimeDir "Main.conf") -PathType Leaf) -Expected $false -Message "Remove-MultihopRuntimeConfigs deletes runtime Main.conf"
     Assert-Equal -Actual (Test-Path -LiteralPath (Join-Path $cleanupRuntimeDir "Main.dns.conf") -PathType Leaf) -Expected $false -Message "Remove-MultihopRuntimeConfigs deletes DNS-phase Main.dns.conf"
     Assert-Equal -Actual (Test-Path -LiteralPath $cleanupStagingDir -PathType Container) -Expected $false -Message "Remove-MultihopRuntimeConfigs deletes staging directory"
+
+    # Tray ikonu ve ana giris noktasi: varlik ve kaynak kontrolleri. Giris
+    # noktasi (yukseltme, mesaj dongusu) testte ASLA calistirilmaz; sadece
+    # betik kaynagi uzerinden guard'in varligi dogrulanir. Betigin bu testte
+    # hatasiz dot-source edilmis olmasi, giris noktasinin dot-source sirasinda
+    # tetiklenmedigini zaten dolayli olarak kanitlar.
+    Assert-Equal -Actual ($null -ne (Get-Command New-MultihopTrayIcon -ErrorAction SilentlyContinue)) -Expected $true -Message "Function exists: New-MultihopTrayIcon"
+
+    $multihopSource = Get-Content -LiteralPath $multihopPath -Raw
+    Assert-Contains -Actual $multihopSource -ExpectedSubstring '$MyInvocation.InvocationName' -Message "Entry point is guarded by MyInvocation.InvocationName check"
+    Assert-Contains -Actual $multihopSource -ExpectedSubstring '-ne ''.''' -Message "Entry point guard skips execution when dot-sourced"
+
+    # $script:notifyIcon testin basinda $null yapildi; New-MultihopTrayIcon
+    # testte cagrilmadigi icin hala $null olmali (ikon olusturulmadi).
+    Assert-Equal -Actual ($null -eq $script:notifyIcon) -Expected $true -Message "Dot-sourcing Multihop.ps1 does not create a tray icon"
 }
 finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force

@@ -2391,3 +2391,149 @@ function Stop-MultihopConnection {
         return $false
     }
 }
+
+# ===== Tray: Sistem Tepsisi Simgesi =====
+# $script:notifyIcon bilincli olarak burada ilklendirilmiyor: Show-MultihopNotification
+# tanimi ($script:notifyIcon referansi, satir ~1885) bu satirdan ONCE gelir ve
+# script-scope degisken tanimini henuz calismamis satira geri tasimak, onceki bir
+# hatanin gosterdigi gibi, parser'in fonksiyon govdesindeki ifadede tanimlanmamis
+# degisken hatasi vermesine yol acar. Ayarlanmamis $script:notifyIcon $null olarak
+# degerlendirilir; Show-MultihopNotification ve testler buna gore korunur.
+
+# Sistem tepsisi simgesini ve sag tik menusunu olusturur. Menu tiklemeleri
+# WinForms mesaj dongusu uzerinde calistigi icin uzun suren Connect/Disconnect
+# islemleri UI'yi dondurur; bu bilinen bir sinirlama olarak kabul edilmistir.
+function New-MultihopTrayIcon {
+    if ($script:notifyIcon) {
+        # Fonksiyonun tekrar cagrilmasi durumunda gizli ikon birikmesini onle.
+        try {
+            $script:notifyIcon.Visible = $false
+            $script:notifyIcon.Dispose()
+        }
+        catch { }
+    }
+
+    $script:notifyIcon = New-Object System.Windows.Forms.NotifyIcon
+    $script:notifyIcon.Icon = [System.Drawing.SystemIcons]::Application
+    $script:notifyIcon.Text = "WireGuard Multihop"
+    $script:notifyIcon.Visible = $true
+
+    $menu = New-Object System.Windows.Forms.ContextMenuStrip
+
+    $connectItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $connectItem.Text = "Connect"
+    $connectItem.Add_Click({ Start-MultihopConnection })
+    [void]$menu.Items.Add($connectItem)
+
+    $disconnectItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $disconnectItem.Text = "Disconnect"
+    $disconnectItem.Add_Click({ Stop-MultihopConnection | Out-Null })
+    [void]$menu.Items.Add($disconnectItem)
+
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+
+    $importMainItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $importMainItem.Text = "Import Main Config..."
+    $importMainItem.Add_Click({ Show-MultihopImportDialog -Kind "Main" })
+    [void]$menu.Items.Add($importMainItem)
+
+    $importExitItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $importExitItem.Text = "Import Exit Config..."
+    $importExitItem.Add_Click({ Show-MultihopImportDialog -Kind "Exit" })
+    [void]$menu.Items.Add($importExitItem)
+
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+
+    $settingsItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $settingsItem.Text = "Settings..."
+    $settingsItem.Add_Click({ Show-MultihopSettingsDialog })
+    [void]$menu.Items.Add($settingsItem)
+
+    $logItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $logItem.Text = "View Log"
+    $logItem.Add_Click({
+        # Log yolu tiklama aninda cozulur; Add-MultihopLog ile ayni kural
+        # (veri koku degisebilir, bayat degisken kullanilmaz).
+        $logPath = Join-Path $script:MultihopDataRoot "multihop.log"
+        if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+            notepad.exe $logPath
+        }
+        else {
+            [System.Windows.Forms.MessageBox]::Show("No log file yet.", "Log", "OK", "Information") | Out-Null
+        }
+    })
+    [void]$menu.Items.Add($logItem)
+
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+
+    $exitItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $exitItem.Text = "Exit"
+    $exitItem.Add_Click({
+        # Stop-MultihopConnection onay diyalogu gosterir; kullanici iptal
+        # ederse $false doner ve uygulama ACIK kalir.
+        $stopped = Stop-MultihopConnection
+        if (-not $stopped) { return }
+        try {
+            $script:notifyIcon.Visible = $false
+            $script:notifyIcon.Dispose()
+        }
+        catch { }
+        [System.Windows.Forms.Application]::Exit()
+    })
+    [void]$menu.Items.Add($exitItem)
+
+    $script:notifyIcon.ContextMenuStrip = $menu
+}
+
+# ===== Ana Giris Noktasi =====
+# Bu blok YALNIZCA betik dogrudan calistirildiginda (powershell -File)
+# calisir. Testler Multihop.ps1'i dot-source ettiginde $MyInvocation.InvocationName
+# '.' olur ve blok atlanir; boylece test oturumunda yukseltme dongusu, ikinci
+# surec veya WinForms mesaj dongusu tetiklenmez.
+if ($MyInvocation.InvocationName -ne '.') {
+    # Admin degilsek kendimizi yukseltilmis yeni bir surecte yeniden baslat.
+    if (-not (Test-MultihopAdministrator)) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = "powershell.exe"
+        $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -STA -File `"$PSCommandPath`""
+        $psi.Verb = "RunAs"
+        $psi.WorkingDirectory = $PSScriptRoot
+        try {
+            [System.Diagnostics.Process]::Start($psi) | Out-Null
+        }
+        catch {
+            # Add-Type satirlari (satir ~1454) bu noktadan once calisti; MessageBox guvenli.
+            [System.Windows.Forms.MessageBox]::Show("Administrator rights required.", "Multihop", "OK", "Error") | Out-Null
+        }
+        exit
+    }
+
+    # WinForms icin STA gerekli; admin ama STA degilsek kendimizi STA ile yeniden baslat.
+    if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File $PSCommandPath | Out-Null
+        exit
+    }
+
+    # System.Windows.Forms / System.Drawing assembly'leri yukarida (satir ~1454)
+    # zaten yuklendi; burada tekrar Add-Type cagirmaya gerek yok.
+
+    Load-MultihopSettings
+    # Data-root varsayilanlari script parse aninda (satir ~1668) zaten ayarlandi;
+    # Load-MultihopSettings mevcutsa dosyadan degerlerle uzerine yazar.
+
+    # Onceki oturumdan kalan (ornegin cokme sonrasi) duz metin runtime
+    # config'lerini temizle. Temizlik hatasi baslamayi engellememeli.
+    try {
+        Remove-MultihopRuntimeConfigs
+        try { Add-MultihopLog "Baslangicta eski runtime config'ler temizlendi." } catch { }
+    }
+    catch {
+        try { Add-MultihopLog "Baslangic runtime temizligi basarisiz: $($_.Exception.Message)" } catch { }
+    }
+
+    New-MultihopTrayIcon
+    $script:notifyIcon.ShowBalloonTip(2000, "Multihop", "Ready. Right-click tray icon to connect.", "Info")
+
+    # WinForms mesaj dongusu; Exit menusunde Application.Exit() ile sonlanir.
+    [System.Windows.Forms.Application]::Run()
+}
