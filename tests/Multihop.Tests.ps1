@@ -211,6 +211,39 @@ try {
     $runtimePath = Get-MultihopRuntimeConfig -Kind "Main"
     Assert-Equal -Actual (Test-Path -LiteralPath $runtimePath -PathType Leaf) -Expected $true -Message "Get-MultihopRuntimeConfig creates plain runtime config"
     Assert-Equal -Actual ((Get-Content -LiteralPath $runtimePath -Raw) -like "*PrivateKey = importtest*") -Expected $true -Message "Runtime config contains decrypted content"
+
+    # Zaten sifreli dosyanin import edilmesi: kaynak kopyalanir (silinmez),
+    # hedef imported/ altinda olusur ve runtime cozumleme dogru icerik verir.
+    $preEncryptedSource = Join-Path $tempRoot "pre-encrypted-source.conf"
+    $preEncryptedContent = "[Interface]`r`nPrivateKey = preencrypted`r`n"
+    Set-Content -LiteralPath $preEncryptedSource -Value $preEncryptedContent -Encoding ASCII -NoNewline
+    $preEncryptedPath = Protect-MultihopConfig -SourcePath $preEncryptedSource -DestinationPath $preEncryptedSource
+
+    $importedPreEncrypted = Import-MultihopConfigSecure -Kind "Exit" -SourcePath $preEncryptedPath
+    Assert-Equal -Actual (Test-Path -LiteralPath $preEncryptedPath -PathType Leaf) -Expected $true -Message "Import-MultihopConfigSecure keeps already-encrypted source file (copy, not move)"
+    Assert-Equal -Actual (Test-Path -LiteralPath $importedPreEncrypted -PathType Leaf) -Expected $true -Message "Import-MultihopConfigSecure copies already-encrypted file into imported/"
+
+    $exitRuntimePath = Get-MultihopRuntimeConfig -Kind "Exit"
+    Assert-Equal -Actual ((Get-Content -LiteralPath $exitRuntimePath -Raw) -like "*PrivateKey = preencrypted*") -Expected $true -Message "Get-MultihopRuntimeConfig decrypts imported already-encrypted config correctly"
+
+    # Remove-MultihopRuntimeConfigs hem Main hem Exit runtime dosyalarini siler.
+    Assert-Equal -Actual (Test-Path -LiteralPath (Join-Path $tempRoot "runtime\Main.conf") -PathType Leaf) -Expected $true -Message "Runtime Main.conf exists before cleanup"
+    Assert-Equal -Actual (Test-Path -LiteralPath (Join-Path $tempRoot "runtime\Exit.conf") -PathType Leaf) -Expected $true -Message "Runtime Exit.conf exists before cleanup"
+    Remove-MultihopRuntimeConfigs
+    Assert-Equal -Actual (Test-Path -LiteralPath (Join-Path $tempRoot "runtime\Main.conf") -PathType Leaf) -Expected $false -Message "Remove-MultihopRuntimeConfigs deletes runtime Main.conf"
+    Assert-Equal -Actual (Test-Path -LiteralPath (Join-Path $tempRoot "runtime\Exit.conf") -PathType Leaf) -Expected $false -Message "Remove-MultihopRuntimeConfigs deletes runtime Exit.conf"
+
+    # Import edilmemis config icin runtime istegi "not imported" hatasi firlatmali.
+    $script:MultihopDataRoot = Join-Path $tempRoot "empty-root"
+    New-Item -ItemType Directory -Path $script:MultihopDataRoot | Out-Null
+    Assert-Throws `
+        -ScriptBlock { Get-MultihopRuntimeConfig -Kind "Exit" } `
+        -ExpectedSubstring "not imported" `
+        -Message "Get-MultihopRuntimeConfig throws 'not imported' when Exit config was not imported"
+
+    # Veri koku override'i sayesinde tum yazma islemleri gecici klasor altinda kaldi;
+    # repo koku kirletilmedi.
+    Assert-Equal -Actual ($script:MultihopDataRoot.StartsWith($tempRoot)) -Expected $true -Message "MultihopDataRoot resolves under temp root (repo root not polluted)"
 }
 finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force

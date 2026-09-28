@@ -116,7 +116,24 @@ function Import-MultihopConfigSecure {
 
     if (Test-MultihopConfigEncrypted -Path $SourcePath) {
         $destEncrypted = "$destPath.encrypted"
-        Copy-Item -LiteralPath $SourcePath -Destination $destEncrypted -Force
+        Copy-Item -LiteralPath $SourcePath -Destination $destEncrypted -Force -ErrorAction Stop
+
+        # Kopyalanan dosyanin gercekten DPAPI verisi oldugunu dogrula; aksi halde
+        # hata ancak baglanti aninda anlasilmaz bir mesajla ortaya cikardi.
+        $validationTemp = Join-Path $importedDir ("validate-" + [guid]::NewGuid() + ".tmp")
+        try {
+            Unprotect-MultihopConfig -EncryptedPath $destEncrypted -DestinationPath $validationTemp | Out-Null
+        }
+        catch {
+            Remove-Item -LiteralPath $destEncrypted -Force -ErrorAction Stop
+            throw "Invalid encrypted config file: $SourcePath. The file is not valid DPAPI-encrypted data."
+        }
+        finally {
+            if (Test-Path -LiteralPath $validationTemp -PathType Leaf) {
+                Remove-Item -LiteralPath $validationTemp -Force -ErrorAction Stop
+            }
+        }
+
         return $destEncrypted
     }
 
@@ -149,13 +166,11 @@ function Get-MultihopRuntimeConfig {
 # runtime/ altindaki duze metin config dosyalarini temizler.
 function Remove-MultihopRuntimeConfigs {
     $runtimeDir = Join-Path $script:MultihopDataRoot "runtime"
-    $runtimeMain = Join-Path $runtimeDir "Main.conf"
-    $runtimeExit = Join-Path $runtimeDir "Exit.conf"
 
-    if (Test-Path -LiteralPath $runtimeMain -PathType Leaf) {
-        Remove-Item -LiteralPath $runtimeMain -Force
-    }
-    if (Test-Path -LiteralPath $runtimeExit -PathType Leaf) {
-        Remove-Item -LiteralPath $runtimeExit -Force
+    foreach ($kind in @("Main", "Exit")) {
+        $runtimePath = Join-Path $runtimeDir "$kind.conf"
+        if (Test-Path -LiteralPath $runtimePath -PathType Leaf) {
+            Remove-Item -LiteralPath $runtimePath -Force -ErrorAction Stop
+        }
     }
 }
