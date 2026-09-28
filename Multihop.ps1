@@ -2162,10 +2162,15 @@ function Start-MultihopConnection {
         $killSwitchAttempted = $true
         Add-MultihopLog (Enable-MultihopKillSwitch -MainEndpointIPv4Address $mainEndpointIPv4 -StatePath $killSwitchStatePath)
         $killSwitchEnabled = $true
-        $connectionComplete = $true
 
         Add-MultihopLog "Multihop baglantisi basariyla kuruldu, trafiginiz Cloudflare uzerinden VPNJantit'e yonlendiriliyor!"
         Test-MultihopConnectivity
+
+        # Baglanti ancak tum asamalar (kill switch dahil) basarili olduktan
+        # SONRA tamamlanmis sayilir. Aksi halde connectivity testi firlatirsa
+        # catch blogu kill switch / DNS sizinti engelini / IPv6 engelini /
+        # bypass route'u acik birakip kullanicinin baglantisini bozardi.
+        $connectionComplete = $true
 
         Show-MultihopNotification -Title "Multihop" -Message "Baglanti basariyla kuruldu." -Icon "Info"
     }
@@ -2271,25 +2276,29 @@ function Stop-MultihopConnection {
     $killSwitchStatePath = Join-Path $runtimeDir "kill-switch-state.json"
     $dnsLeakProtectionStatePath = Join-Path $runtimeDir "dns-leak-protection-state.json"
 
+    # Kullanici onayi try/finally blogundan ONCE alinir. Aksi halde iptal
+    # durumunda bile finally blogu calisir ve runtime config'ler silinirdi;
+    # bu da tuneller acikken config'leri silerek sonraki durdurma
+    # denemelerinin "dosya bulunamadi" hatasiyla basarisiz olmasina yol acardi.
+    if ($RequireConfirmation) {
+        $confirmation = [System.Windows.Forms.MessageBox]::Show(
+            "Exit ve Main tunel servisleri durdurulacak, kill switch ve IPv6 sizinti engeli kaldirilacak. Devam edilsin mi?",
+            "Multihop Durdur",
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question
+        )
+
+        if ($confirmation -ne [System.Windows.Forms.DialogResult]::Yes) {
+            Add-MultihopLog "Durdurma kullanici tarafindan iptal edildi."
+            return $false
+        }
+    }
+
     try {
         Add-MultihopLog "Multihop baglantisi durduruluyor..."
 
         if (-not (Test-MultihopAdministrator)) {
             throw "Bu islem icin PowerShell Administrator olarak calismalidir."
-        }
-
-        if ($RequireConfirmation) {
-            $confirmation = [System.Windows.Forms.MessageBox]::Show(
-                "Exit ve Main tunel servisleri durdurulacak, kill switch ve IPv6 sizinti engeli kaldirilacak. Devam edilsin mi?",
-                "Multihop Durdur",
-                [System.Windows.Forms.MessageBoxButtons]::YesNo,
-                [System.Windows.Forms.MessageBoxIcon]::Question
-            )
-
-            if ($confirmation -ne [System.Windows.Forms.DialogResult]::Yes) {
-                Add-MultihopLog "Durdurma kullanici tarafindan iptal edildi."
-                return $false
-            }
         }
 
         # Cikis tuneli once kapatilir; ardindan ilk sicrama kapatilir.
@@ -2354,7 +2363,21 @@ function Stop-MultihopConnection {
         }
 
         if ($stopErrors.Count -gt 0) {
+            # Tunellerden biri bile kapatilamadiysa runtime config'ler SAKLANIR:
+            # config'ler silinirse kullanici durdurmayi tekrar deneyemez
+            # (Uninstall-MultihopWireGuardTunnel dosya bulunamadi hatasi verir).
             throw ($stopErrors -join "`r`n")
+        }
+
+        # Tum tuneller ve engellemeler basariyla kaldirildi; ancak BU NOKTADA
+        # duz metin runtime config'leri temizlemek guvenli. Bu siralama
+        # gereklidir: aktif tunel servisleri calisirken config dosyalari
+        # silinemez.
+        try {
+            Remove-MultihopRuntimeConfigs
+        }
+        catch {
+            Add-MultihopLog "Runtime config temizligi basarisiz: $($_.Exception.Message)"
         }
 
         Show-MultihopNotification -Title "Multihop" -Message "Baglanti kesildi." -Icon "Info"
@@ -2366,16 +2389,5 @@ function Stop-MultihopConnection {
         Show-MultihopNotification -Title "Multihop Hata" -Message "Durdurma sirasinda hata olustu. Ayrintilar multihop.log dosyasinda." -Icon "Error"
         [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Multihop Hata", "OK", "Error") | Out-Null
         return $false
-    }
-    finally {
-        # Tum tuneller kaldirildiktan (veya kaldirma denendikten) SONRA
-        # duz metin runtime config'leri temizlenir. Bu siralama gereklidir:
-        # aktif tunel servisleri calisirken config dosyalari silinemez.
-        try {
-            Remove-MultihopRuntimeConfigs
-        }
-        catch {
-            try { Add-MultihopLog "Runtime config temizligi basarisiz: $($_.Exception.Message)" } catch { }
-        }
     }
 }
