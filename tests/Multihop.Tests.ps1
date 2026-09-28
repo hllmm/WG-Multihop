@@ -244,6 +244,34 @@ try {
     # Veri koku override'i sayesinde tum yazma islemleri gecici klasor altinda kaldi;
     # repo koku kirletilmedi.
     Assert-Equal -Actual ($script:MultihopDataRoot.StartsWith($tempRoot)) -Expected $true -Message "MultihopDataRoot resolves under temp root (repo root not polluted)"
+
+    # Ayar fonksiyonlari: ayar dosyasi yolu ve varsayilan config yollari
+    # fonksiyon cagrisinda $script:MultihopDataRoot uzerinden cozuldugu icin
+    # testler gecici klasorde izole calisir.
+    $script:MultihopDataRoot = Join-Path $tempRoot "settings-root"
+    New-Item -ItemType Directory -Path $script:MultihopDataRoot | Out-Null
+    $settingsPath = Join-Path $script:MultihopDataRoot "multihop-settings.json"
+
+    Save-MultihopSettings
+    Assert-Equal -Actual (Test-Path -LiteralPath $settingsPath -PathType Leaf) -Expected $true -Message "Save-MultihopSettings writes settings file under MultihopDataRoot"
+
+    $script:settings["WaitSeconds"] = 9
+    $script:settings["ExitMtu"] = 1400
+    Save-MultihopSettings
+    $script:settings["WaitSeconds"] = 4
+    $script:settings["ExitMtu"] = 1280
+    Load-MultihopSettings
+    Assert-Equal -Actual $script:settings["WaitSeconds"] -Expected 9 -Message "Load-MultihopSettings restores persisted WaitSeconds"
+    Assert-Equal -Actual $script:settings["ExitMtu"] -Expected 1400 -Message "Load-MultihopSettings restores persisted ExitMtu"
+
+    Reset-MultihopSettingsDataRootPaths
+    Assert-Equal -Actual $script:settings["ImportedMainConfigPath"] -Expected (Join-Path $script:MultihopDataRoot "imported\Main.conf.encrypted") -Message "Reset-MultihopSettingsDataRootPaths rebases imported paths onto MultihopDataRoot"
+
+    # Ayar dosyasi yokken Load sessizce donmeli ve mevcut degerleri bozmamali.
+    Remove-Item -LiteralPath $settingsPath -Force
+    $script:settings["WaitSeconds"] = 7
+    Load-MultihopSettings
+    Assert-Equal -Actual $script:settings["WaitSeconds"] -Expected 7 -Message "Load-MultihopSettings is a no-op when settings file is missing"
 }
 finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force

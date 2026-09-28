@@ -1452,6 +1452,10 @@ function Uninstall-MultihopWireGuardTunnel {
 }
 
 Add-Type -AssemblyName System.Security
+# Tepsi arayuzu diyaloglari icin gerekli; bu satirlar sadece assembly yukler,
+# form olusturmaz, dolayisiyla betik govdeli calistirmada da guvenlidir.
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 
 # Veri kok dizini: uretimde scriptin bulundugu klasor. Testler bu degiskeni
 # gecici klasore yonlendirerek repo kokune yazma yapilmasini engeller.
@@ -1622,6 +1626,189 @@ function Remove-MultihopRuntimeConfigs {
         $runtimePath = Join-Path $runtimeDir "$kind.conf"
         if (Test-Path -LiteralPath $runtimePath -PathType Leaf) {
             Remove-Item -LiteralPath $runtimePath -Force -ErrorAction Stop
+        }
+    }
+}
+
+# ===== Tray UI: Ayarlar ve Diyalog Fonksiyonlari =====
+# Ayar dosyasi yolu ve varsayilan config yollari parse aninda degil, fonksiyon
+# cagrisinda $script:MultihopDataRoot uzerinden cozulur. Boylece testler veri
+# kokunu gecici klasore yonlendirerek repo kokune multihop-settings.json
+# yazilmasini engeller.
+$script:settings = @{
+    WireGuardExe = "C:\Program Files\WireGuard\wireguard.exe"
+    ExitHost = ""
+    WaitSeconds = 4
+    ExitMtu = 1280
+    ImportedMainConfigPath = ""
+    ImportedExitConfigPath = ""
+    RuntimeMainConfigPath = ""
+    RuntimeExitConfigPath = ""
+}
+
+# Veri kokundeki standart yollari $script:settings icine yazar.
+function Reset-MultihopSettingsDataRootPaths {
+    $script:settings["ImportedMainConfigPath"] = Join-Path $script:MultihopDataRoot "imported\Main.conf.encrypted"
+    $script:settings["ImportedExitConfigPath"] = Join-Path $script:MultihopDataRoot "imported\Exit.conf.encrypted"
+    $script:settings["RuntimeMainConfigPath"] = Join-Path $script:MultihopDataRoot "runtime\Main.conf"
+    $script:settings["RuntimeExitConfigPath"] = Join-Path $script:MultihopDataRoot "runtime\Exit.conf"
+}
+
+Reset-MultihopSettingsDataRootPaths
+
+# Ayarlari veri kokundeki multihop-settings.json dosyasindan yukler.
+function Load-MultihopSettings {
+    $settingsPath = Join-Path $script:MultihopDataRoot "multihop-settings.json"
+    if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) { return }
+    try {
+        $loaded = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+        foreach ($key in @("WireGuardExe", "ExitHost", "ImportedMainConfigPath", "ImportedExitConfigPath")) {
+            if ($loaded.PSObject.Properties.Name -contains $key -and -not [string]::IsNullOrWhiteSpace($loaded.$key)) {
+                $script:settings[$key] = [string]$loaded.$key
+            }
+        }
+        if ($loaded.PSObject.Properties.Name -contains "WaitSeconds") { $script:settings["WaitSeconds"] = [int]$loaded.WaitSeconds }
+        if ($loaded.PSObject.Properties.Name -contains "ExitMtu") { $script:settings["ExitMtu"] = [int]$loaded.ExitMtu }
+    } catch { }
+}
+
+# Ayarlari veri kokundeki multihop-settings.json dosyasina kaydeder.
+function Save-MultihopSettings {
+    $settingsPath = Join-Path $script:MultihopDataRoot "multihop-settings.json"
+    $script:settings | ConvertTo-Json | Set-Content -LiteralPath $settingsPath -Encoding UTF8
+}
+
+# Ayarlar diyalogunu gosterir; OK ile kapanirsa ayarlari kaydeder.
+function Show-MultihopSettingsDialog {
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "Multihop Settings"
+    $form.Size = New-Object System.Drawing.Size(500, 300)
+    $form.StartPosition = "CenterScreen"
+    $form.FormBorderStyle = "FixedDialog"
+    $form.MaximizeBox = $false
+
+    # WireGuard yolu
+    $lblWg = New-Object System.Windows.Forms.Label
+    $lblWg.Text = "WireGuard.exe:"
+    $lblWg.Location = New-Object System.Drawing.Point(20, 20)
+    $lblWg.Size = New-Object System.Drawing.Size(100, 20)
+    $form.Controls.Add($lblWg)
+
+    $txtWg = New-Object System.Windows.Forms.TextBox
+    $txtWg.Text = $script:settings["WireGuardExe"]
+    $txtWg.Location = New-Object System.Drawing.Point(120, 20)
+    $txtWg.Size = New-Object System.Drawing.Size(250, 20)
+    $form.Controls.Add($txtWg)
+
+    $btnBrowse = New-Object System.Windows.Forms.Button
+    $btnBrowse.Text = "Browse"
+    $btnBrowse.Location = New-Object System.Drawing.Point(380, 18)
+    $btnBrowse.Size = New-Object System.Drawing.Size(80, 23)
+    $btnBrowse.Add_Click({
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Filter = "wireguard.exe|wireguard.exe"
+        if ($dlg.ShowDialog() -eq "OK") { $txtWg.Text = $dlg.FileName }
+    })
+    $form.Controls.Add($btnBrowse)
+
+    # Bekleme suresi
+    $lblWait = New-Object System.Windows.Forms.Label
+    $lblWait.Text = "Wait (sec):"
+    $lblWait.Location = New-Object System.Drawing.Point(20, 60)
+    $lblWait.Size = New-Object System.Drawing.Size(100, 20)
+    $form.Controls.Add($lblWait)
+
+    $numWait = New-Object System.Windows.Forms.NumericUpDown
+    $numWait.Value = $script:settings["WaitSeconds"]
+    $numWait.Minimum = 1
+    $numWait.Maximum = 30
+    $numWait.Location = New-Object System.Drawing.Point(120, 60)
+    $numWait.Size = New-Object System.Drawing.Size(60, 20)
+    $form.Controls.Add($numWait)
+
+    # Exit MTU
+    $lblMtu = New-Object System.Windows.Forms.Label
+    $lblMtu.Text = "Exit MTU:"
+    $lblMtu.Location = New-Object System.Drawing.Point(20, 100)
+    $lblMtu.Size = New-Object System.Drawing.Size(100, 20)
+    $form.Controls.Add($lblMtu)
+
+    $numMtu = New-Object System.Windows.Forms.NumericUpDown
+    $numMtu.Value = $script:settings["ExitMtu"]
+    $numMtu.Minimum = 576
+    $numMtu.Maximum = 1500
+    $numMtu.Location = New-Object System.Drawing.Point(120, 100)
+    $numMtu.Size = New-Object System.Drawing.Size(80, 20)
+    $form.Controls.Add($numMtu)
+
+    # Config durumu
+    $lblMainStatus = New-Object System.Windows.Forms.Label
+    $lblMainStatus.Text = "Main config: $(if (Test-Path $script:settings['ImportedMainConfigPath']) { 'Imported' } else { 'Not imported' })"
+    $lblMainStatus.Location = New-Object System.Drawing.Point(20, 140)
+    $lblMainStatus.Size = New-Object System.Drawing.Size(400, 20)
+    $form.Controls.Add($lblMainStatus)
+
+    $lblExitStatus = New-Object System.Windows.Forms.Label
+    $lblExitStatus.Text = "Exit config: $(if (Test-Path $script:settings['ImportedExitConfigPath']) { 'Imported' } else { 'Not imported' })"
+    $lblExitStatus.Location = New-Object System.Drawing.Point(20, 170)
+    $lblExitStatus.Size = New-Object System.Drawing.Size(400, 20)
+    $form.Controls.Add($lblExitStatus)
+
+    # Butonlar
+    $btnOK = New-Object System.Windows.Forms.Button
+    $btnOK.Text = "OK"
+    $btnOK.DialogResult = "OK"
+    $btnOK.Location = New-Object System.Drawing.Point(300, 220)
+    $btnOK.Size = New-Object System.Drawing.Size(80, 30)
+    $form.Controls.Add($btnOK)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = "Cancel"
+    $btnCancel.DialogResult = "Cancel"
+    $btnCancel.Location = New-Object System.Drawing.Point(390, 220)
+    $btnCancel.Size = New-Object System.Drawing.Size(80, 30)
+    $form.Controls.Add($btnCancel)
+
+    $form.AcceptButton = $btnOK
+    $form.CancelButton = $btnCancel
+
+    if ($form.ShowDialog() -eq "OK") {
+        $script:settings["WireGuardExe"] = $txtWg.Text
+        $script:settings["WaitSeconds"] = [int]$numWait.Value
+        $script:settings["ExitMtu"] = [int]$numMtu.Value
+        Save-MultihopSettings
+    }
+}
+
+# Main veya Exit config'i secmek icin dosya diyalogu acar; secilen dosyayi
+# guvenli sekilde import eder ve Exit icin ExitHost degerini otomatik tespit eder.
+function Show-MultihopImportDialog {
+    param([ValidateSet("Main", "Exit")] [string]$Kind)
+
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = "Select $Kind config file"
+    $dlg.Filter = "WireGuard config (*.conf)|*.conf|All files (*.*)|*.*"
+    $dlg.CheckFileExists = $true
+
+    if ($dlg.ShowDialog() -eq "OK") {
+        try {
+            $encryptedPath = Import-MultihopConfigSecure -Kind $Kind -SourcePath $dlg.FileName
+            $script:settings["Imported${Kind}ConfigPath"] = $encryptedPath
+            Save-MultihopSettings
+
+            # Exit config'inden ExitHost degerini otomatik tespit et
+            if ($Kind -eq "Exit") {
+                $runtimePath = Get-MultihopRuntimeConfig -Kind "Exit"
+                $endpoint = Get-MultihopWireGuardEndpoint -ConfigPath $runtimePath
+                $script:settings["ExitHost"] = $endpoint.Host
+                Save-MultihopSettings
+                Remove-MultihopRuntimeConfigs
+            }
+
+            [System.Windows.Forms.MessageBox]::Show("$Kind config imported and encrypted successfully.", "Import Complete", "OK", "Information")
+        }
+        catch {
+            [System.Windows.Forms.MessageBox]::Show("Import failed: $($_.Exception.Message)", "Import Error", "OK", "Error")
         }
     }
 }
