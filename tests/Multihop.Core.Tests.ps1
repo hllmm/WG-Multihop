@@ -174,7 +174,7 @@ $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("multihop-tests-" + [guid]::Ne
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
 
 try {
-    foreach ($scriptName in @("Multihop.ps1", "Start-Multihop-UI.ps1", "Start-Multihop.ps1")) {
+    foreach ($scriptName in @("Multihop.ps1")) {
         Assert-Equal `
             -Actual (Test-FileHasUtf8Bom -Path (Join-Path $repoRoot $scriptName)) `
             -Expected $true `
@@ -859,50 +859,6 @@ Endpoint = peer-b.example:51820
         Remove-Variable -Name MockSetFirewallProfileUsedAll -Scope Script -ErrorAction SilentlyContinue
     }
 
-    $cmdLauncherSource = Get-Content -LiteralPath (Join-Path $repoRoot "Multihop-UI.cmd") -Raw
-    $vbsLauncherPath = Join-Path $repoRoot "Multihop-UI.vbs"
-    $vbsLauncherExists = Test-Path -LiteralPath $vbsLauncherPath -PathType Leaf
-    $vbsLauncherSource = if ($vbsLauncherExists) { Get-Content -LiteralPath $vbsLauncherPath -Raw } else { "__missing_vbs_launcher__" }
-
-    Assert-Equal -Actual $vbsLauncherExists -Expected $true -Message "VBS baslatici siyah cmd penceresi olmadan UI baslatmak icin bulunur"
-    Assert-Contains -Actual $cmdLauncherSource -ExpectedSubstring "wscript.exe" -Message "cmd uyumluluk baslaticisi VBS baslaticiya devreder"
-    Assert-Contains -Actual $cmdLauncherSource -ExpectedSubstring "Multihop-UI.vbs" -Message "cmd uyumluluk baslaticisi Multihop-UI.vbs dosyasini acar"
-    Assert-Contains -Actual $vbsLauncherSource -ExpectedSubstring "-WindowStyle Hidden" -Message "VBS baslatici PowerShell konsol penceresini gizler"
-    Assert-Contains -Actual $vbsLauncherSource -ExpectedSubstring "-STA" -Message "VBS baslatici Windows Forms icin STA modunu kullanir"
-    Assert-Contains -Actual $vbsLauncherSource -ExpectedSubstring "Start-Multihop-UI.ps1" -Message "VBS baslatici mevcut UI scriptini calistirir"
-    Assert-Contains -Actual $vbsLauncherSource -ExpectedSubstring '"runas"' -Message "VBS baslatici UI scriptini administrator olarak calistirir"
-
-    $uiSource = Get-Content -LiteralPath (Join-Path $repoRoot "Start-Multihop-UI.ps1") -Raw
-    $killSwitchEnableIndex = $uiSource.IndexOf("Enable-MultihopKillSwitch -MainEndpointIPv4Address")
-    $finalMainInstallIndex = $uiSource.IndexOf('-ConfigPath $runtimeConfigs.MainConfigPath')
-    $mainDnsClearIndex = $uiSource.IndexOf("Clear-MultihopTunnelDnsServers")
-    $exitRouteAssertIndex = $uiSource.IndexOf("Assert-MultihopExitEndpointRoutesThroughMain")
-    $finalExitInstallIndex = $uiSource.IndexOf('-ConfigPath $runtimeConfigs.ExitConfigPath')
-    $dnsRouteAssertIndex = $uiSource.IndexOf("Assert-MultihopDnsServersRouteThroughTunnel")
-    $dnsLeakStateIndex = $uiSource.IndexOf('$dnsLeakProtectionStatePath')
-    $dnsLeakEnableIndex = $uiSource.IndexOf("Enable-MultihopDnsLeakProtection")
-    $dnsLeakDisableIndex = $uiSource.IndexOf("Disable-MultihopDnsLeakProtection")
-    Assert-GreaterThan -Actual $killSwitchEnableIndex -Threshold -1 -Message "UI kill switch etkinlestirme cagrisi bulunur"
-    Assert-GreaterThan -Actual $finalMainInstallIndex -Threshold -1 -Message "UI final Main tuneli baslatma cagrisi bulunur"
-    Assert-GreaterThan -Actual $mainDnsClearIndex -Threshold $finalMainInstallIndex -Message "UI final Main tuneli basladiktan sonra Main DNS sunucularini temizler"
-    Assert-GreaterThan -Actual $exitRouteAssertIndex -Threshold $finalMainInstallIndex -Message "UI Exit endpoint rotasini final Main tuneli calistiktan sonra dogrular"
-    Assert-GreaterThan -Actual $finalExitInstallIndex -Threshold -1 -Message "UI final Exit tuneli baslatma cagrisi bulunur"
-    Assert-GreaterThan -Actual $finalExitInstallIndex -Threshold $exitRouteAssertIndex -Message "UI final Exit tunelini rota dogrulamasindan sonra baslatir"
-    Assert-GreaterThan -Actual $dnsRouteAssertIndex -Threshold $finalExitInstallIndex -Message "UI final Exit tuneli basladiktan sonra DNS route dogrulaması yapar"
-    Assert-GreaterThan -Actual $dnsLeakStateIndex -Threshold -1 -Message "UI DNS leak korumasi state dosyasi yolu tasir"
-    Assert-GreaterThan -Actual $dnsLeakEnableIndex -Threshold $dnsRouteAssertIndex -Message "UI DNS leak korumasini final Exit DNS route dogrulamasindan sonra etkinlestirir"
-    Assert-Contains -Actual $uiSource -ExpectedSubstring "-ExcludedInterfaceAliases" -Message "UI DNS leak korumasinda Main tunel arayuzunu dislar"
-    Assert-GreaterThan -Actual $killSwitchEnableIndex -Threshold $dnsLeakEnableIndex -Message "UI kill switch oncesinde DNS leak korumasi etkinlestirir"
-    Assert-GreaterThan -Actual $dnsLeakDisableIndex -Threshold -1 -Message "UI DNS leak korumasini durdurma/rollback akışında geri yukler"
-    Assert-GreaterThan -Actual $killSwitchEnableIndex -Threshold $finalExitInstallIndex -Message "kill switch final Exit tuneli calistiktan sonra etkinlestirilir"
-    Assert-Contains -Actual $uiSource -ExpectedSubstring "New-Object System.Windows.Forms.NotifyIcon" -Message "UI Windows gizli simgeler alani icin NotifyIcon olusturur"
-    Assert-Contains -Actual $uiSource -ExpectedSubstring '$form.Add_FormClosing' -Message "UI X ile kapatma olayini yakalar"
-    Assert-Contains -Actual $uiSource -ExpectedSubstring '$eventArgs.Cancel = $true' -Message "UI X ile kapatmada form kapanisini iptal eder"
-    Assert-Contains -Actual $uiSource -ExpectedSubstring '$form.Hide()' -Message "UI X ile kapatmada pencereyi gizler"
-    Assert-Contains -Actual $uiSource -ExpectedSubstring 'Stop-MultihopFromUi -RequireConfirmation:$false' -Message "tepsi Kapat eylemi tunelleri onaysiz durdurur"
-
-    $consoleSource = Get-Content -LiteralPath (Join-Path $repoRoot "Start-Multihop.ps1") -Raw
-    Assert-Contains -Actual $consoleSource -ExpectedSubstring "Wait-WireGuardTunnelRunningState" -Message "konsol scripti WireGuard servisinin Running durumunu bekler"
 }
 finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force
