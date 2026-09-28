@@ -1,7 +1,7 @@
 ﻿$ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$corePath = Join-Path $repoRoot "Multihop.Core.ps1"
+$corePath = Join-Path $repoRoot "Multihop.ps1"
 . $corePath
 
 $script:Failures = 0
@@ -174,7 +174,7 @@ $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("multihop-tests-" + [guid]::Ne
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
 
 try {
-    foreach ($scriptName in @("Multihop.Core.ps1", "Start-Multihop-UI.ps1", "Start-Multihop.ps1")) {
+    foreach ($scriptName in @("Multihop.ps1", "Start-Multihop-UI.ps1", "Start-Multihop.ps1")) {
         Assert-Equal `
             -Actual (Test-FileHasUtf8Bom -Path (Join-Path $repoRoot $scriptName)) `
             -Expected $true `
