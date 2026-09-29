@@ -315,6 +315,62 @@ try {
     # tetiklenmedigini zaten dolayli olarak kanitlar.
     Assert-Equal -Actual ($null -ne (Get-Command New-MultihopTrayIcon -ErrorAction SilentlyContinue)) -Expected $true -Message "Function exists: New-MultihopTrayIcon"
 
+    # Ana pencere baslangicta gosterilebilir olmali; VPN islemi baslatmadan
+    # gercek WinForms formunu olusturup gorunurlugunu dogrula.
+    $mainWindow = New-MultihopMainWindow
+    try {
+        Assert-Equal -Actual $mainWindow.Text -Expected "WireGuard Multihop" -Message "Main window has a title"
+        Assert-Equal -Actual (@($mainWindow.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] }).Count) -Expected 6 -Message "Main window has connection and settings controls"
+        $mainWindow.Show()
+        [System.Windows.Forms.Application]::DoEvents()
+        Assert-Equal -Actual $mainWindow.Visible -Expected $true -Message "Main window opens visibly"
+        $mainWindow.Close()
+        Assert-Equal -Actual $mainWindow.IsDisposed -Expected $false -Message "Closing main window keeps the app running"
+        Show-MultihopMainWindow
+        Assert-Equal -Actual $mainWindow.Visible -Expected $true -Message "Main window reopens from tray action"
+    }
+    finally {
+        $script:exiting = $true
+        $mainWindow.Close()
+        $mainWindow.Dispose()
+        $script:mainForm = $null
+        $script:mainStatusLabel = $null
+        $script:exiting = $false
+    }
+
+    # NumericUpDown'da Value, Minimum/Maximum atanmadAN ONCE set edilirse WinForms
+    # ArgumentOutOfRangeException firlatir (varsayilan Maximum = 100, MTU 1280 > 100).
+    # Bu regresyon Ayarlar diyalogunu acarken uygulamayi cokertiyordu.
+    $script:settings["ExitMtu"] = 1280
+    $script:settings["WaitSeconds"] = 4
+    $numberBox = New-MultihopNumberBox -Value ([int]$script:settings["ExitMtu"]) -Minimum 576 -Maximum 1500
+    try {
+        Assert-Equal -Actual ([int]$numberBox.Value) -Expected 1280 -Message "New-MultihopNumberBox keeps MTU 1280 above the default Maximum"
+        Assert-Equal -Actual ([int]$numberBox.Minimum) -Expected 576 -Message "New-MultihopNumberBox applies Minimum"
+        Assert-Equal -Actual ([int]$numberBox.Maximum) -Expected 1500 -Message "New-MultihopNumberBox applies Maximum"
+    }
+    finally {
+        $numberBox.Dispose()
+    }
+
+    $waitBox = New-MultihopNumberBox -Value ([int]$script:settings["WaitSeconds"]) -Minimum 1 -Maximum 30
+    try {
+        Assert-Equal -Actual ([int]$waitBox.Value) -Expected 4 -Message "New-MultihopNumberBox keeps Wait seconds"
+    }
+    finally {
+        $waitBox.Dispose()
+    }
+
+    # Ardisik deger atamasi da calismali (ayni kutuya birden fazla deger yazilabilir).
+    $multiBox = New-MultihopNumberBox -Value 576 -Minimum 576 -Maximum 1500
+    try {
+        $multiBox.Value = 1500
+        Assert-Equal -Actual ([int]$multiBox.Value) -Expected 1500 -Message "New-MultihopNumberBox range accepts later assignments"
+    }
+    finally {
+        $multiBox.Dispose()
+    }
+
     $multihopSource = Get-Content -LiteralPath $multihopPath -Raw
     Assert-Contains -Actual $multihopSource -ExpectedSubstring '$MyInvocation.InvocationName' -Message "Entry point is guarded by MyInvocation.InvocationName check"
     Assert-Contains -Actual $multihopSource -ExpectedSubstring '-ne ''.''' -Message "Entry point guard skips execution when dot-sourced"

@@ -1427,14 +1427,14 @@ function Uninstall-MultihopWireGuardTunnel {
         [string]$ConfigPath
     )
 
-    if (-not (Test-Path -LiteralPath $WireGuardPath -PathType Leaf)) {
-        throw "WireGuard.exe bulunamadi: $WireGuardPath"
-    }
-
     $tunnelName = Get-WireGuardTunnelName -ConfigPath $ConfigPath
 
     if (-not (Test-WireGuardTunnelInstalled -ConfigPath $ConfigPath)) {
         return "$tunnelName tunel servisi zaten kurulu degil."
+    }
+
+    if (-not (Test-Path -LiteralPath $WireGuardPath -PathType Leaf)) {
+        throw "WireGuard.exe bulunamadi: $WireGuardPath"
     }
 
     & $WireGuardPath /uninstalltunnelservice $tunnelName
@@ -1695,6 +1695,35 @@ function Save-MultihopSettings {
     $script:settings | ConvertTo-Json | Set-Content -LiteralPath $settingsPath -Encoding UTF8
 }
 
+# Ayarlar diyalogunda kullanilan sayi kutusunu olusturur.
+# WinForms NumericUpDown icin Minimum ve Maximum, Value'dan ONCE atanmalidir:
+# aksi halde varsayilan Maximum (100) gecerli olmadigi icin Value atamasi
+# ArgumentOutOfRangeException firlatir ve uygulama coker.
+function New-MultihopNumberBox {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$Value,
+
+        [Parameter(Mandatory = $true)]
+        [int]$Minimum,
+
+        [Parameter(Mandatory = $true)]
+        [int]$Maximum
+    )
+
+    $numberBox = New-Object System.Windows.Forms.NumericUpDown
+    $numberBox.Minimum = $Minimum
+    $numberBox.Maximum = $Maximum
+
+    # Bozuk veya aralik disi degerler sinirlandirilir; diyalog acilirken hata firlatmaz.
+    $safeValue = $Value
+    if ($safeValue -lt $Minimum) { $safeValue = $Minimum }
+    if ($safeValue -gt $Maximum) { $safeValue = $Maximum }
+    $numberBox.Value = $safeValue
+
+    return $numberBox
+}
+
 # Ayarlar diyalogunu gosterir; OK ile kapanirsa ayarlari kaydeder.
 function Show-MultihopSettingsDialog {
     $form = New-Object System.Windows.Forms.Form
@@ -1740,10 +1769,7 @@ function Show-MultihopSettingsDialog {
     $lblWait.Size = New-Object System.Drawing.Size(100, 20)
     $form.Controls.Add($lblWait)
 
-    $numWait = New-Object System.Windows.Forms.NumericUpDown
-    $numWait.Value = $script:settings["WaitSeconds"]
-    $numWait.Minimum = 1
-    $numWait.Maximum = 30
+    $numWait = New-MultihopNumberBox -Value ([int]$script:settings["WaitSeconds"]) -Minimum 1 -Maximum 30
     $numWait.Location = New-Object System.Drawing.Point(120, 60)
     $numWait.Size = New-Object System.Drawing.Size(60, 20)
     $form.Controls.Add($numWait)
@@ -1755,10 +1781,7 @@ function Show-MultihopSettingsDialog {
     $lblMtu.Size = New-Object System.Drawing.Size(100, 20)
     $form.Controls.Add($lblMtu)
 
-    $numMtu = New-Object System.Windows.Forms.NumericUpDown
-    $numMtu.Value = $script:settings["ExitMtu"]
-    $numMtu.Minimum = 576
-    $numMtu.Maximum = 1500
+    $numMtu = New-MultihopNumberBox -Value ([int]$script:settings["ExitMtu"]) -Minimum 576 -Maximum 1500
     $numMtu.Location = New-Object System.Drawing.Point(120, 100)
     $numMtu.Size = New-Object System.Drawing.Size(80, 20)
     $form.Controls.Add($numMtu)
@@ -2267,7 +2290,13 @@ function Start-MultihopConnection {
 # IPv6 engeli / bypass route'u geri alir ve duz metin runtime config'lerini
 # temizler.
 function Stop-MultihopConnection {
-    param([bool]$RequireConfirmation = $true)
+    param(
+        [bool]$RequireConfirmation = $true,
+        [bool]$ShowError = $true
+    )
+
+    $script:LastStopCancelled = $false
+    $script:LastStopError = $null
 
     $stopErrors = New-Object System.Collections.Generic.List[string]
 
@@ -2289,6 +2318,7 @@ function Stop-MultihopConnection {
         )
 
         if ($confirmation -ne [System.Windows.Forms.DialogResult]::Yes) {
+            $script:LastStopCancelled = $true
             Add-MultihopLog "Durdurma kullanici tarafindan iptal edildi."
             return $false
         }
@@ -2385,11 +2415,112 @@ function Stop-MultihopConnection {
         return $true
     }
     catch {
+        $script:LastStopError = $_.Exception.Message
         Add-MultihopLog "Durdurma hatasi: $($_.Exception.Message)"
         Show-MultihopNotification -Title "Multihop Hata" -Message "Durdurma sirasinda hata olustu. Ayrintilar multihop.log dosyasinda." -Icon "Error"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Multihop Hata", "OK", "Error") | Out-Null
+        if ($ShowError) {
+            [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Multihop Hata", "OK", "Error") | Out-Null
+        }
         return $false
     }
+}
+
+# ===== Ana Pencere =====
+function Refresh-MultihopMainWindow {
+    if (-not $script:mainStatusLabel) { return }
+
+    $mainImported = Test-Path -LiteralPath $script:settings["ImportedMainConfigPath"] -PathType Leaf
+    $exitImported = Test-Path -LiteralPath $script:settings["ImportedExitConfigPath"] -PathType Leaf
+    $wireGuardFound = Test-Path -LiteralPath $script:settings["WireGuardExe"] -PathType Leaf
+    $script:mainStatusLabel.Text = "Main config: $(if ($mainImported) { 'Imported' } else { 'Missing' })`r`n" +
+        "Exit config: $(if ($exitImported) { 'Imported' } else { 'Missing' })`r`n" +
+        "WireGuard.exe: $(if ($wireGuardFound) { 'Found' } else { 'Missing - check Settings' })"
+}
+
+function Show-MultihopMainWindow {
+    if (-not $script:mainForm -or $script:mainForm.IsDisposed) { return }
+    Refresh-MultihopMainWindow
+    $script:mainForm.Show()
+    if ($script:mainForm.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) {
+        $script:mainForm.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+    }
+    $script:mainForm.Activate() | Out-Null
+}
+
+function Exit-MultihopApplication {
+    if (-not (Stop-MultihopConnection -ShowError:$false)) {
+        if ($script:LastStopCancelled) { return }
+        $message = "Baglanti temizligi tamamlanamadi:`r`n$($script:LastStopError)`r`n`r`n" +
+            "Uygulamadan yine de cikilsin mi? Aktif tunel veya koruma kurallari kalabilir."
+        $answer = [System.Windows.Forms.MessageBox]::Show(
+            $message,
+            "Multihop Cikis Hatasi",
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        )
+        if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        try { Add-MultihopLog "Temizlik hatasina ragmen kullanici istegiyle cikiliyor." } catch { }
+    }
+    $script:exiting = $true
+    if ($script:mainForm -and -not $script:mainForm.IsDisposed) {
+        $script:mainForm.Close()
+    }
+    else {
+        [System.Windows.Forms.Application]::Exit()
+    }
+}
+
+function New-MultihopMainWindow {
+    $script:mainForm = New-Object System.Windows.Forms.Form
+    $script:mainForm.Text = "WireGuard Multihop"
+    $script:mainForm.ClientSize = New-Object System.Drawing.Size(400, 258)
+    $script:mainForm.StartPosition = "CenterScreen"
+    $script:mainForm.FormBorderStyle = "FixedSingle"
+    $script:mainForm.MaximizeBox = $false
+    $script:mainForm.Add_FormClosing({
+        param($sender, $eventArgs)
+        if (-not $script:exiting -and $eventArgs.CloseReason -eq [System.Windows.Forms.CloseReason]::UserClosing) {
+            $eventArgs.Cancel = $true
+            $sender.Hide()
+        }
+    })
+
+    $heading = New-Object System.Windows.Forms.Label
+    $heading.Text = "WireGuard Multihop"
+    $heading.Font = New-Object System.Drawing.Font("Segoe UI", 14, [System.Drawing.FontStyle]::Bold)
+    $heading.Location = New-Object System.Drawing.Point(20, 16)
+    $heading.Size = New-Object System.Drawing.Size(350, 32)
+    $script:mainForm.Controls.Add($heading)
+
+    $script:mainStatusLabel = New-Object System.Windows.Forms.Label
+    $script:mainStatusLabel.Location = New-Object System.Drawing.Point(20, 56)
+    $script:mainStatusLabel.Size = New-Object System.Drawing.Size(360, 56)
+    $script:mainForm.Controls.Add($script:mainStatusLabel)
+    Refresh-MultihopMainWindow
+
+    $buttons = @(
+        @{ Text = "Connect"; X = 20; Y = 126; Action = { Start-MultihopConnection; Refresh-MultihopMainWindow } },
+        @{ Text = "Disconnect"; X = 144; Y = 126; Action = { Stop-MultihopConnection | Out-Null; Refresh-MultihopMainWindow } },
+        @{ Text = "Settings"; X = 268; Y = 126; Action = { Show-MultihopSettingsDialog; Refresh-MultihopMainWindow } },
+        @{ Text = "Import Main"; X = 20; Y = 172; Action = { Show-MultihopImportDialog -Kind "Main"; Refresh-MultihopMainWindow } },
+        @{ Text = "Import Exit"; X = 144; Y = 172; Action = { Show-MultihopImportDialog -Kind "Exit"; Refresh-MultihopMainWindow } },
+        @{ Text = "Exit"; X = 268; Y = 172; Action = { Exit-MultihopApplication } }
+    )
+    foreach ($entry in $buttons) {
+        $button = New-Object System.Windows.Forms.Button
+        $button.Text = $entry.Text
+        $button.Location = New-Object System.Drawing.Point($entry.X, $entry.Y)
+        $button.Size = New-Object System.Drawing.Size(112, 34)
+        $button.Add_Click($entry.Action)
+        $script:mainForm.Controls.Add($button)
+    }
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = "Closing this window keeps the app in the system tray."
+    $hint.Location = New-Object System.Drawing.Point(20, 225)
+    $hint.Size = New-Object System.Drawing.Size(360, 20)
+    $script:mainForm.Controls.Add($hint)
+    return $script:mainForm
 }
 
 # ===== Tray: Sistem Tepsisi Simgesi =====
@@ -2419,6 +2550,13 @@ function New-MultihopTrayIcon {
     $script:notifyIcon.Visible = $true
 
     $menu = New-Object System.Windows.Forms.ContextMenuStrip
+
+    $openItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $openItem.Text = "Open Window"
+    $openItem.Add_Click({ Show-MultihopMainWindow })
+    [void]$menu.Items.Add($openItem)
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $script:notifyIcon.Add_DoubleClick({ Show-MultihopMainWindow })
 
     $connectItem = New-Object System.Windows.Forms.ToolStripMenuItem
     $connectItem.Text = "Connect"
@@ -2469,16 +2607,7 @@ function New-MultihopTrayIcon {
     $exitItem = New-Object System.Windows.Forms.ToolStripMenuItem
     $exitItem.Text = "Exit"
     $exitItem.Add_Click({
-        # Stop-MultihopConnection onay diyalogu gosterir; kullanici iptal
-        # ederse $false doner ve uygulama ACIK kalir.
-        $stopped = Stop-MultihopConnection
-        if (-not $stopped) { return }
-        try {
-            $script:notifyIcon.Visible = $false
-            $script:notifyIcon.Dispose()
-        }
-        catch { }
-        [System.Windows.Forms.Application]::Exit()
+        Exit-MultihopApplication
     })
     [void]$menu.Items.Add($exitItem)
 
@@ -2532,8 +2661,15 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
 
     New-MultihopTrayIcon
-    $script:notifyIcon.ShowBalloonTip(2000, "Multihop", "Ready. Right-click tray icon to connect.", "Info")
+    $mainWindow = New-MultihopMainWindow
 
-    # WinForms mesaj dongusu; Exit menusunde Application.Exit() ile sonlanir.
-    [System.Windows.Forms.Application]::Run()
+    # Pencere acik baslar. Kapatma dugmesi tepsiye gizler; Exit uygulamayi bitirir.
+    try {
+        [System.Windows.Forms.Application]::Run($mainWindow)
+    }
+    finally {
+        $script:notifyIcon.Visible = $false
+        $script:notifyIcon.Dispose()
+        $mainWindow.Dispose()
+    }
 }
