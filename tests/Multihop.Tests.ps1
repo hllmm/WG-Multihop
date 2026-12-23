@@ -4,6 +4,9 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $multihopPath = Join-Path $repoRoot "Multihop.ps1"
 . $multihopPath
 
+# These config/UI tests must not depend on live tunnels on the developer's PC.
+function Test-WireGuardTunnelInstalled { return $false }
+
 $script:Failures = 0
 
 function Assert-Equal {
@@ -236,6 +239,7 @@ try {
     # Import edilmemis config icin runtime istegi "not imported" hatasi firlatmali.
     $script:MultihopDataRoot = Join-Path $tempRoot "empty-root"
     New-Item -ItemType Directory -Path $script:MultihopDataRoot | Out-Null
+    Reset-MultihopSettingsDataRootPaths
     Assert-Throws `
         -ScriptBlock { Get-MultihopRuntimeConfig -Kind "Exit" } `
         -ExpectedSubstring "not imported" `
@@ -320,7 +324,10 @@ try {
     $mainWindow = New-MultihopMainWindow
     try {
         Assert-Equal -Actual $mainWindow.Text -Expected "WireGuard Multihop" -Message "Main window has a title"
-        Assert-Equal -Actual (@($mainWindow.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] }).Count) -Expected 6 -Message "Main window has connection and settings controls"
+        Assert-Equal -Actual (@($mainWindow.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] }).Count) -Expected 14 -Message "Main window includes leak test and connection controls"
+        Assert-Equal -Actual $mainWindow.Controls['LeakTest'].Enabled -Expected $false -Message "Leak testing requires a verified connection"
+        Assert-Equal -Actual (@($mainWindow.Controls | Where-Object { $_.Text -eq 'Configleri Göster' }).Count) -Expected 1 -Message "Main window offers imported config preview"
+        Assert-Contains -Actual $script:connectionDetailsBox.Text -ExpectedSubstring 'Main (Main)' -Message "Main window shows tunnel status"
         $mainWindow.Show()
         [System.Windows.Forms.Application]::DoEvents()
         Assert-Equal -Actual $mainWindow.Visible -Expected $true -Message "Main window opens visibly"

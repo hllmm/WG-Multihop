@@ -1,6 +1,8 @@
 # Local WireGuard configs can contain private keys.
 *.conf
 *.conf.bak-*
+*.conf.dpapi
+*.conf.encrypted
 
 # Runtime/imported configs and local UI state.
 runtime/
@@ -15,3 +17,11 @@ multihop-settings.json
 *.log
 *.tmp
 __pycache__/
+
+# Generated executable packages; source and manifest remain tracked.
+/Multihop.exe
+/Multihop-v*.exe
+/.multihop-build-*.exe
+/.multihop-build-*/
+/dist/
+tools/

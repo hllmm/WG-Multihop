@@ -282,6 +282,11 @@ Endpoint = peer-b.example:51820
         Assert-DoesNotThrow -ScriptBlock {
             Assert-Equal -Actual (Resolve-MultihopIPv4Address -HostName "localhost") -Expected "127.0.0.1" -Message ".NET DNS fallback localhost IPv4 adresini dondurur"
         } -Message "DNS fallback ping ciktisi ayrismasina bagimli degildir" | Out-Null
+
+        Assert-Throws -ScriptBlock { Resolve-MultihopIPv4Address -HostName '::1' } -ExpectedSubstring 'forced Resolve-DnsName failure' -Message 'DNS failure reports the underlying resolver error instead of hiding it'
+        function Resolve-DnsName { return @() }
+        Assert-Throws -ScriptBlock { Resolve-MultihopIPv4Address -HostName '::1' } -ExpectedSubstring 'IPv4 (A) kaydi donmedi.' -Message 'No-IPv4 result includes a useful diagnosis'
+        Assert-NotContains -Actual $script:LastMultihopResolveDnsNameError -UnexpectedSubstring 'forced Resolve-DnsName failure' -Message 'DNS diagnosis does not reuse errors from an earlier query'
     }
     finally {
         if ($hadResolveDnsNameFunction) {
@@ -598,6 +603,9 @@ Endpoint = peer-b.example:51820
         $notTimedOutInstalled = Wait-WireGuardTunnelInstalledState -ConfigPath "C:\Vpn\Main.conf" -ExpectedInstalled $false -TimeoutSeconds 0
         Assert-Equal -Actual $notTimedOutInstalled.State -Expected $false -Message "installed bekleme sonucu son durumu tasir"
         Assert-Equal -Actual $notTimedOutInstalled.TimedOut -Expected $false -Message "installed bekleme beklenen durumdaysa timeout sayilmaz"
+
+        $alreadyStopped = Uninstall-MultihopWireGuardTunnel -WireGuardPath "C:\missing\wireguard.exe" -ConfigPath "C:\Vpn\Main.conf"
+        Assert-Contains -Actual $alreadyStopped -ExpectedSubstring "zaten kurulu degil" -Message "kurulu olmayan tunel WireGuard.exe bulunmasa da durdurulmus sayilir"
     }
     finally {
         Set-Item -LiteralPath "Function:\Test-WireGuardTunnelRunning" -Value $originalRunningCheck
@@ -611,8 +619,9 @@ Endpoint = peer-b.example:51820
     $runtimeExit = Join-Path $tempRoot "runtime\Exit.conf"
 
     Import-MultihopConfig -SourcePath $mainConfig -DestinationPath $importedMain
-    Set-Content -LiteralPath $importedExit -Value "[Interface]`r`nPrivateKey = exit`r`nDNS = 1.1.1.1,8.8.8.8`r`n`r`n[Peer]`r`nEndpoint = tr6.vpnjantit.com:1024" -Encoding ASCII -NoNewline
+    Set-Content -LiteralPath $importedExit -Value "[Interface]`r`nPrivateKey = exit`r`nDNS = 1.1.1.1,8.8.8.8`r`n`r`n[Peer]`r`nEndpoint = tr6.vpnjantit.com:1024`r`nAllowedIPs = 10.0.0.0/8" -Encoding ASCII -NoNewline
     $importedMainBeforeRuntimeBuild = Get-Content -LiteralPath $importedMain -Raw
+    $importedExitBeforeRuntimeBuild = Get-Content -LiteralPath $importedExit -Raw
     $exitEndpoint = Get-MultihopWireGuardEndpoint -ConfigPath $importedExit
 
     Assert-Equal -Actual $exitEndpoint.Host -Expected "tr6.vpnjantit.com" -Message "Exit endpoint host Exit.conf icinden okunur"
@@ -626,7 +635,7 @@ Endpoint = peer-b.example:51820
     Assert-Equal -Actual ($null -eq $dnsRuntimePath) -Expected $true -Message "DNS cozumleme runtime Main.conf yolu geri dondurulmez"
     Assert-Equal -Actual (Get-Content -LiteralPath $importedMain -Raw) -Expected $importedMainBeforeRuntimeBuild -Message "DNS runtime uretilirken import edilen Main.conf degismez"
     Assert-Contains -Actual (Get-Content -LiteralPath $dnsRuntimeMain -Raw) -ExpectedSubstring "DNS = 1.1.1.1, 1.0.0.1" -Message "DNS cozumleme runtime Main.conf Main DNS satirini korur"
-    Assert-Contains -Actual (Get-Content -LiteralPath $dnsRuntimeMain -Raw) -ExpectedSubstring "AllowedIPs = 0.0.0.0/0" -Message "DNS cozumleme runtime Main.conf IPv4 full tunnel olur"
+    Assert-Contains -Actual (Get-Content -LiteralPath $dnsRuntimeMain -Raw) -ExpectedSubstring "AllowedIPs = 0.0.0.0/1, 128.0.0.0/1" -Message "DNS cozumleme runtime Main.conf IPv4 full tunnel olur"
     Assert-Contains -Actual (Get-Content -LiteralPath $dnsRuntimeMain -Raw) -ExpectedSubstring "Endpoint = 203.0.113.44:51820" -Message "DNS runtime Main.conf endpoint host yerine cozulmus IP kullanir"
     Assert-Equal -Actual ((Get-Content -LiteralPath $dnsRuntimeMain -Raw) -like "*::/0*") -Expected $false -Message "DNS cozumleme runtime Main.conf IPv6 full tunnel icermez"
 
@@ -640,6 +649,7 @@ Endpoint = peer-b.example:51820
 
     Assert-Equal -Actual $runtimeConfigs.MainConfigPath -Expected $runtimeMain -Message "runtime main config yolu dondurulur"
     Assert-Equal -Actual $runtimeConfigs.ExitConfigPath -Expected $runtimeExit -Message "runtime exit config yolu dondurulur"
+    Assert-Equal -Actual (Get-Content -LiteralPath $importedExit -Raw) -Expected $importedExitBeforeRuntimeBuild -Message "full tunnel zorlanirken import edilen Exit.conf degismez"
     Assert-Equal -Actual (Get-Content -LiteralPath $importedMain -Raw) -Expected $importedMainBeforeRuntimeBuild -Message "runtime uretilirken import edilen Main.conf degismez"
     Assert-Contains -Actual (Get-Content -LiteralPath $runtimeMain -Raw) -ExpectedSubstring "AllowedIPs = 198.51.100.25/32" -Message "sadece runtime Main.conf AllowedIPs guncellenir"
     Assert-Contains -Actual (Get-Content -LiteralPath $runtimeMain -Raw) -ExpectedSubstring "Endpoint = 203.0.113.44:51820" -Message "runtime Main.conf endpoint host yerine cozulmus IP kullanir"
@@ -648,216 +658,13 @@ Endpoint = peer-b.example:51820
     Assert-Contains -Actual (Get-Content -LiteralPath $runtimeExit -Raw) -ExpectedSubstring "PrivateKey = exit" -Message "runtime Exit.conf diger ayarlari korur"
     Assert-Contains -Actual (Get-Content -LiteralPath $runtimeExit -Raw) -ExpectedSubstring "DNS = 1.1.1.1" -Message "runtime Exit.conf tek DNS resolver kullanir"
     Assert-NotContains -Actual (Get-Content -LiteralPath $runtimeExit -Raw) -UnexpectedSubstring "8.8.8.8" -Message "runtime Exit.conf ikinci public DNS resolver'i tasimaz"
+    Assert-Contains -Actual (Get-Content -LiteralPath $runtimeExit -Raw) -ExpectedSubstring "AllowedIPs = 0.0.0.0/1, 128.0.0.0/1" -Message "split import Exit runtime IPv4 full tunnel olarak zorlanir"
     Assert-Contains -Actual (Get-Content -LiteralPath $runtimeExit -Raw) -ExpectedSubstring "MTU = 1280" -Message "runtime Exit.conf cift WireGuard icin guvenli MTU ekler"
     Assert-Equal -Actual (Get-MultihopIPv6FirewallRuleName) -Expected "WireGuard Multihop - Block IPv6 Leak" -Message "IPv6 sizinti engelleme firewall kural adi sabittir"
     Assert-Equal -Actual (Get-MultihopIPv6FirewallRemoteAddress) -Expected "0000:0000:0000:0000:0000:0000:0000:0000-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" -Message "IPv6 firewall adres araligi Windows Firewall uyumlu formattadir"
 
-    $hadGetNetFirewallRuleFunction = Test-Path -LiteralPath "Function:\Get-NetFirewallRule"
-    $originalGetNetFirewallRuleFunction = if ($hadGetNetFirewallRuleFunction) { (Get-Item -LiteralPath "Function:\Get-NetFirewallRule").ScriptBlock } else { $null }
-    $hadGetNetFirewallProfileFunction = Test-Path -LiteralPath "Function:\Get-NetFirewallProfile"
-    $originalGetNetFirewallProfileFunction = if ($hadGetNetFirewallProfileFunction) { (Get-Item -LiteralPath "Function:\Get-NetFirewallProfile").ScriptBlock } else { $null }
-    $hadNewNetFirewallRuleFunction = Test-Path -LiteralPath "Function:\New-NetFirewallRule"
-    $originalNewNetFirewallRuleFunction = if ($hadNewNetFirewallRuleFunction) { (Get-Item -LiteralPath "Function:\New-NetFirewallRule").ScriptBlock } else { $null }
-    $hadSetNetFirewallProfileFunction = Test-Path -LiteralPath "Function:\Set-NetFirewallProfile"
-    $originalSetNetFirewallProfileFunction = if ($hadSetNetFirewallProfileFunction) { (Get-Item -LiteralPath "Function:\Set-NetFirewallProfile").ScriptBlock } else { $null }
-    $hadRemoveNetFirewallRuleFunction = Test-Path -LiteralPath "Function:\Remove-NetFirewallRule"
-    $originalRemoveNetFirewallRuleFunction = if ($hadRemoveNetFirewallRuleFunction) { (Get-Item -LiteralPath "Function:\Remove-NetFirewallRule").ScriptBlock } else { $null }
-
-    try {
-        $script:MockFirewallRules = @()
-        $script:MockProfileSetCalls = @()
-        $script:MockSetFirewallProfileUsedAll = $false
-
-        function Get-NetFirewallRule {
-            param(
-                [string]$DisplayName,
-                [string]$ErrorAction
-            )
-
-            if ([string]::IsNullOrWhiteSpace($DisplayName)) {
-                return $script:MockFirewallRules
-            }
-
-            return @($script:MockFirewallRules | Where-Object { $_.DisplayName -eq $DisplayName })
-        }
-
-        function Get-NetFirewallProfile {
-            param(
-                [string]$Name,
-                [string]$ErrorAction
-            )
-
-            return [pscustomobject]@{
-                Name = $Name
-                DefaultOutboundAction = "Allow"
-            }
-        }
-
-        function New-NetFirewallRule {
-            param(
-                [string]$DisplayName,
-                [string]$Direction,
-                [string]$Action,
-                [string]$RemoteAddress,
-                [string]$Protocol,
-                [string[]]$Profile,
-                [string]$RemotePort,
-                [string]$Enabled,
-                [string]$ErrorAction
-            )
-
-            $script:MockFirewallRules += [pscustomobject]@{
-                DisplayName = $DisplayName
-                Profile = @($Profile)
-            }
-        }
-
-        function Set-NetFirewallProfile {
-            param(
-                [string[]]$Name,
-                [switch]$All,
-                [string]$DefaultOutboundAction,
-                [string]$ErrorAction
-            )
-
-            if ($All.IsPresent) {
-                $script:MockSetFirewallProfileUsedAll = $true
-            }
-
-            foreach ($profileName in @($Name)) {
-                $script:MockProfileSetCalls += "$profileName=$DefaultOutboundAction"
-            }
-        }
-
-        function Remove-NetFirewallRule {
-            param(
-                [Parameter(ValueFromPipeline = $true)]
-                $Rule,
-
-                [string]$DisplayName
-            )
-
-            process {
-                $nameToRemove = if ($Rule -and $Rule.PSObject.Properties.Name -contains "DisplayName") { $Rule.DisplayName } else { $DisplayName }
-                $script:MockFirewallRules = @($script:MockFirewallRules | Where-Object { $_.DisplayName -ne $nameToRemove })
-            }
-        }
-
-        $killSwitchState = Join-Path $tempRoot "kill-switch-state.json"
-        $killSwitchMessage = Enable-MultihopKillSwitch `
-            -MainEndpointIPv4Address "203.0.113.44" `
-            -StatePath $killSwitchState `
-            -ProfileNames @("Private")
-
-        Assert-Contains -Actual $killSwitchMessage -ExpectedSubstring "Kill switch aktif edildi" -Message "kill switch etkinlestirme status mesaji dondurur"
-        Assert-Equal -Actual $script:MockSetFirewallProfileUsedAll -Expected $false -Message "kill switch Set-NetFirewallProfile -All kullanmaz"
-        Assert-Contains -Actual ($script:MockProfileSetCalls -join "|") -ExpectedSubstring "Private=Block" -Message "kill switch sadece secilen firewall profilini bloklar"
-        Assert-NotContains -Actual ($script:MockProfileSetCalls -join "|") -UnexpectedSubstring "Domain=Block" -Message "kill switch secilmeyen profili bloklamaz"
-        Assert-Equal -Actual (($script:MockFirewallRules | Select-Object -First 1).Profile -join ",") -Expected "Private" -Message "kill switch allow kurallarini secilen profile scope eder"
-        Assert-Contains -Actual (Get-Content -LiteralPath $killSwitchState -Raw) -ExpectedSubstring '"ProfileNames"' -Message "kill switch state secilen profilleri kaydeder"
-
-        $null = Disable-MultihopKillSwitch -StatePath $killSwitchState
-        Assert-Equal -Actual (Test-Path -LiteralPath $killSwitchState -PathType Leaf) -Expected $false -Message "kill switch disable state dosyasini temizler"
-        Assert-Equal -Actual $script:MockFirewallRules.Count -Expected 0 -Message "kill switch disable allow kurallarini temizler"
-
-        $script:MockFirewallRules = @()
-        $script:MockProfileSetCalls = @()
-        $missingState = Join-Path $tempRoot "kill-switch-missing-state.json"
-        $null = Disable-MultihopKillSwitch -StatePath $missingState -ProfileNames @("Private")
-        Assert-Equal -Actual ($script:MockProfileSetCalls -join "|") -Expected "" -Message "kill switch state yoksa firewall profil politikasi Allow'a cekilmez"
-
-        $script:MockFirewallRules = @(
-            [pscustomobject]@{
-                DisplayName = "WireGuard Multihop - KillSwitch - stale allow rule"
-                Profile = @("Private")
-            }
-        )
-        $script:MockProfileSetCalls = @()
-        $staleRuleState = Join-Path $tempRoot "kill-switch-stale-rule-state.json"
-        $staleRuleMessage = Enable-MultihopKillSwitch `
-            -MainEndpointIPv4Address "203.0.113.44" `
-            -StatePath $staleRuleState `
-            -ProfileNames @("Private")
-
-        Assert-Contains -Actual $staleRuleMessage -ExpectedSubstring "Kill switch aktif edildi" -Message "stale kill switch kurali varsa yeniden etkinlestirme yapilir"
-        Assert-Equal -Actual (Test-Path -LiteralPath $staleRuleState -PathType Leaf) -Expected $true -Message "stale kill switch kurali sonrasi state dosyasi yazilir"
-        Assert-GreaterThan -Actual @($script:MockProfileSetCalls | Where-Object { $_ -eq "Private=Block" }).Count -Threshold 0 -Message "stale kill switch kurali sonrasi profil bloklanir"
-        Assert-Equal -Actual (($script:MockFirewallRules | Where-Object { $_.DisplayName -eq "WireGuard Multihop - KillSwitch - stale allow rule" }).Count) -Expected 0 -Message "stale kill switch kurali temizlenir"
-
-        $script:MockFirewallRules = @()
-        $script:MockProfileSetCalls = @()
-        $script:MockSetFirewallProfileUsedAll = $false
-
-        function Set-NetFirewallProfile {
-            param(
-                [string[]]$Name,
-                [switch]$All,
-                [string]$DefaultOutboundAction,
-                [string]$ErrorAction
-            )
-
-            if ($All.IsPresent) {
-                $script:MockSetFirewallProfileUsedAll = $true
-            }
-
-            foreach ($profileName in @($Name)) {
-                $script:MockProfileSetCalls += "$profileName=$DefaultOutboundAction"
-            }
-
-            if ($DefaultOutboundAction -eq "Block") {
-                throw "forced firewall profile failure"
-            }
-        }
-
-        $rollbackState = Join-Path $tempRoot "kill-switch-rollback-state.json"
-        Assert-Throws `
-            -ScriptBlock { Enable-MultihopKillSwitch -MainEndpointIPv4Address "203.0.113.44" -StatePath $rollbackState -ProfileNames @("Private") } `
-            -ExpectedSubstring "Kill switch etkinlestirilemedi" `
-            -Message "kill switch profile bloklama basarisiz olursa hata firlatir"
-        Assert-Equal -Actual (Test-Path -LiteralPath $rollbackState -PathType Leaf) -Expected $false -Message "kill switch basarisiz etkinlestirmede state dosyasini temizler"
-        Assert-Equal -Actual $script:MockFirewallRules.Count -Expected 0 -Message "kill switch basarisiz etkinlestirmede firewall kurallarini geri alir"
-        Assert-Contains -Actual ($script:MockProfileSetCalls -join "|") -ExpectedSubstring "Private=Allow" -Message "kill switch basarisiz etkinlestirmede profil durumunu geri yukler"
-    }
-    finally {
-        if ($hadGetNetFirewallRuleFunction) {
-            Set-Item -LiteralPath "Function:\Get-NetFirewallRule" -Value $originalGetNetFirewallRuleFunction
-        }
-        else {
-            Remove-Item -LiteralPath "Function:\Get-NetFirewallRule" -ErrorAction SilentlyContinue
-        }
-
-        if ($hadGetNetFirewallProfileFunction) {
-            Set-Item -LiteralPath "Function:\Get-NetFirewallProfile" -Value $originalGetNetFirewallProfileFunction
-        }
-        else {
-            Remove-Item -LiteralPath "Function:\Get-NetFirewallProfile" -ErrorAction SilentlyContinue
-        }
-
-        if ($hadNewNetFirewallRuleFunction) {
-            Set-Item -LiteralPath "Function:\New-NetFirewallRule" -Value $originalNewNetFirewallRuleFunction
-        }
-        else {
-            Remove-Item -LiteralPath "Function:\New-NetFirewallRule" -ErrorAction SilentlyContinue
-        }
-
-        if ($hadSetNetFirewallProfileFunction) {
-            Set-Item -LiteralPath "Function:\Set-NetFirewallProfile" -Value $originalSetNetFirewallProfileFunction
-        }
-        else {
-            Remove-Item -LiteralPath "Function:\Set-NetFirewallProfile" -ErrorAction SilentlyContinue
-        }
-
-        if ($hadRemoveNetFirewallRuleFunction) {
-            Set-Item -LiteralPath "Function:\Remove-NetFirewallRule" -Value $originalRemoveNetFirewallRuleFunction
-        }
-        else {
-            Remove-Item -LiteralPath "Function:\Remove-NetFirewallRule" -ErrorAction SilentlyContinue
-        }
-
-        Remove-Variable -Name MockFirewallRules -Scope Script -ErrorAction SilentlyContinue
-        Remove-Variable -Name MockProfileSetCalls -Scope Script -ErrorAction SilentlyContinue
-        Remove-Variable -Name MockSetFirewallProfileUsedAll -Scope Script -ErrorAction SilentlyContinue
-    }
+    # Persistent firewall, failure and recovery regressions are covered separately
+    # by Multihop.Security.Tests.ps1 using a shared firewall model.
 
 }
 finally {
